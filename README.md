@@ -11,6 +11,7 @@ The result is one **head** node (slurmctld, NFS server exporting the volume, and
 - `<experiment>/`: one folder per run of your workload, holding its own inputs, results and cache. You launch from in here.
 - `work/`: shared scratch and working directory
 - `apptainer-cache/`: shared container images
+- `tmp/`: `APPTAINER_TMPDIR`, where Apptainer unpacks an image while building a SIF. This is the only temporary scratch the volume holds, because it is the only kind that is gigabytes at a time. Everything smaller keeps using each node's local `/tmp`, so ordinary logins (tmux sockets, editors, `apt`) never touch NFS.
 - `.nextflow/`: `NXF_HOME`, for a Nextflow driver on the head.
 
 ## Installation
@@ -248,7 +249,7 @@ sudo cluster volume create --size 500 --name 2025-archive
 | `NAME`           | **yes**  | —       | Volume to attach (positional)                            |
 | `--force-format` | no       | off     | Erase an existing non-xfs filesystem. **Destroys data.** |
 
-Attaches the volume to the head, then makes it `/data`: formats if needed, mounts, creates `work/`, `apptainer-cache/`, `tmp/` and `.nextflow/`, writes `/etc/profile.d/cluster-tmp.sh`, and exports it over NFS to this cluster's compute nodes.
+Attaches the volume to the head, then makes it `/data`: formats if needed, mounts, creates `work/`, `apptainer-cache/`, `tmp/` and `.nextflow/`, and exports it over NFS to this cluster's compute nodes. `/etc/profile.d/cluster-tmp.sh`, which points `APPTAINER_TMPDIR`, `APPTAINER_CACHEDIR` and `NXF_HOME` into those directories, is written earlier by `cluster-head-setup`: `profile.d` is only read by login shells, so writing it here would not affect the session you are already in.
 
 **The export lists nodes individually,** one `/etc/exports` line per compute node address, rather than exporting to the subnet. The subnet is not a safe stand-in for the cluster: it is shared with other projects and can be very large, so a CIDR export offers read-write `/data` to anything that can route to the head. An address only appears in the export if the instance holding it carries the metadata `cluster up` tags its own nodes with.
 
@@ -400,7 +401,7 @@ The cluster is a plain SLURM cluster with Apptainer on every node and a shared `
 
 Stage inputs with `rsync -av ./mydata/ ubuntu@<head-ip>:/data/<experiment>/input/`, and run under **tmux** so the driver survives SSH disconnects.
 
-For a worked example of a Nextflow pipeline built to run on a cluster like this, see [cell-paint-pipeline](https://github.com/jakobhuuse/cell-paint-pipeline), which ships a `slurm` profile targeting exactly this layout. The head's `/etc/profile.d/cluster-tmp.sh` already points `NXF_HOME`, `TMPDIR` and the Apptainer cache at `/data`, and a shared `work/` on `/data` is what lets `nextflow run ... -resume` re-use completed tasks.
+For a worked example of a Nextflow pipeline built to run on a cluster like this, see [cell-paint-pipeline](https://github.com/jakobhuuse/cell-paint-pipeline), which ships a `slurm` profile targeting exactly this layout. The head's `/etc/profile.d/cluster-tmp.sh` already points `NXF_HOME` and Apptainer's cache and build scratch at `/data`, and a shared `work/` on `/data` is what lets `nextflow run ... -resume` re-use completed tasks.
 
 ## Troubleshooting
 

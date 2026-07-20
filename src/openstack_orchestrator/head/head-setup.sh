@@ -131,12 +131,11 @@ echo "head=${CLUSTER_HEAD_NAME} ip=${CLUSTER_HEAD_IP} net=${CLUSTER_NETWORK} cid
 install -d -m 0755 /data
 
 # --- Point Nextflow and Apptainer at /data ---
+# Only files that are shared or are sufficently large goes on the shared volume.
 cat > /etc/profile.d/cluster-tmp.sh <<'PROFILE'
-export TMPDIR=/data/tmp
 export APPTAINER_TMPDIR=/data/tmp
 export APPTAINER_CACHEDIR=/data/apptainer-cache
 export NXF_HOME=/data/.nextflow
-export NXF_OPTS="-Djava.io.tmpdir=/data/tmp"
 PROFILE
 chmod 0644 /etc/profile.d/cluster-tmp.sh
 
