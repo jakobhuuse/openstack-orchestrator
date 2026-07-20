@@ -6,6 +6,7 @@ from openstack_orchestrator.utils import ClusterError
 from openstack_orchestrator.utils.cloud import connect, discover
 from openstack_orchestrator.utils.config import cluster_name as env_cluster_name
 from openstack_orchestrator.utils.config import load_env, require_root
+from openstack_orchestrator.utils.console import fail, note
 from openstack_orchestrator.utils.slurm import show_sinfo
 
 from . import node_rows
@@ -21,7 +22,7 @@ def status_command() -> None:
         facts = discover(conn)
         rows = node_rows(conn, facts, cluster_name)
     except ClusterError as exception:
-        typer.secho(f"cluster status failed: {exception}", fg=typer.colors.RED, err=True)
+        fail("cluster status", exception)
         raise typer.Exit(1) from exception
 
     typer.echo(f"head:    {facts['name']}  {facts['ip']}")
@@ -29,7 +30,7 @@ def status_command() -> None:
     typer.echo(f"groups:  {', '.join(facts['security_groups'])}")
     typer.echo()
     if not rows:
-        typer.secho(f"no compute nodes tagged cluster={cluster_name}", fg=typer.colors.YELLOW)
+        note(f"no compute nodes tagged cluster={cluster_name}")
     else:
         typer.echo(f"{'NAME':<24} {'STATUS':<10} {'IP':<16} FLAVOR")
         for name, state, ip, flavor in rows:

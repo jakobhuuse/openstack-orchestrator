@@ -14,15 +14,11 @@ from openstack_orchestrator.utils.cloud import (
 )
 from openstack_orchestrator.utils.console import info, warn
 from openstack_orchestrator.utils.errors import ClusterError
-from openstack_orchestrator.utils.remote import measure_memory, push_hosts, wait_for_ssh
-from openstack_orchestrator.utils.slurm import (
-    memory_plan,
-    node_spec_for,
-    restart_slurmctld,
-    write_hosts_block,
-    write_slurm_conf,
-)
+from openstack_orchestrator.utils.remote import push_hosts, ssh, wait_for_ssh
+from openstack_orchestrator.utils.slurm import restart_slurmctld, write_hosts_block
 from openstack_orchestrator.utils.storage import data_device, write_exports
+
+from .slurmconf import node_spec_for, write_slurm_conf
 
 SSH_WAIT_SECONDS = 900
 
@@ -32,8 +28,8 @@ def find_flavor(conn, flavor_name):
     if flavor is None:
         names = ", ".join(sorted(f.name for f in conn.compute.flavors()))
         raise ClusterError(
-            f"unknown flavor {flavor_name!r}. Available: {names}\n"
-            f"Run `cluster flavors` to see them with their usable memory."
+            f"unknown flavor {flavor_name!r}. Available: {names}",
+            "Run `cluster flavors` to see them with their usable memory.",
         )
     return flavor
 
@@ -41,7 +37,7 @@ def find_flavor(conn, flavor_name):
 def drop_broken(conn, have):
     """Delete instances stuck in ERROR so their index can be reused.
 
-    An instance in ERROR never booted: it holds nothing, has no fixed IP, and
+    An instance in ERROR never booted. It holds nothing, has no fixed IP, and
     will never get one. Left alone it blocks the build forever.
     """
     broken = [s for s in have if s.status == "ERROR"]
@@ -65,7 +61,17 @@ def missing_indices(have, want):
     return [i for i in range(1, want + 1) if i not in taken]
 
 
-def scale_up(conn, facts, cluster_name, want, flavor, mem_spec_override):
+def scale_up(
+    conn,
+    facts,
+    cluster_name,
+    want,
+    flavor,
+    *,
+    reserve_mb,
+    reserve_frac,
+    reserve_min_mb,
+):
     """Create compute nodes up to `want`, then write the SLURM config."""
     info(
         f"cluster {cluster_name}: {want} x {flavor.name} "
@@ -114,7 +120,13 @@ def scale_up(conn, facts, cluster_name, want, flavor, mem_spec_override):
         missing = [n for n, _ in entries if n not in {r[0] for r in ready}]
         warn(f"not reachable yet: {', '.join(missing)}")
 
-    real_memory, mem_spec_limit = plan_memory(ready, flavor, mem_spec_override)
+    real_memory, mem_spec_limit = plan_memory(
+        ready,
+        flavor,
+        reserve_mb=reserve_mb,
+        reserve_frac=reserve_frac,
+        reserve_min_mb=reserve_min_mb,
+    )
 
     node_spec = node_spec_for(cluster_name, (node_index(n) for n, _ in entries))
     info(f"writing slurm.conf ({node_spec})")
@@ -129,8 +141,28 @@ def scale_up(conn, facts, cluster_name, want, flavor, mem_spec_override):
         push_hosts(ip, restart_slurmd=True)
 
 
-def plan_memory(ready, flavor, override):
-    """Measure a real node and turn that into RealMemory and MemSpecLimit."""
+def measure_memory(ip):
+    """Ask a real node how much memory it actually has."""
+    r = ssh(ip, "awk '/^MemTotal:/{print int($2/1024)}' /proc/meminfo")
+    if r.returncode != 0 or not r.stdout.strip().isdigit():
+        return None
+    return int(r.stdout.strip())
+
+
+def reserve_for(node_mb, *, reserve_mb, reserve_frac, reserve_min_mb):
+    """MemSpecLimit for a node of `node_mb`.
+
+    Slurm subtracts this from RealMemory when scheduling, reserving memory the
+    kernel, sshd, slurmd and the NFS client can always have. It is not optional
+    slack.
+    """
+    if reserve_mb:
+        return int(reserve_mb)
+    return max(reserve_min_mb, int(node_mb * reserve_frac))
+
+
+def plan_memory(ready, flavor, *, reserve_mb, reserve_frac, reserve_min_mb):
+    """Measure a real node. What it reports becomes RealMemory as-is."""
     measured = measure_memory(ready[0][1])
     if not measured:
         # We already SSH'd to this node to get here, so a failure now is
@@ -143,14 +175,20 @@ def plan_memory(ready, flavor, override):
         )
     info(f"measured {measured} MB on {ready[0][0]} (flavor claims {flavor.ram})")
 
-    real_memory, mem_spec_limit, schedulable = memory_plan(measured, override)
+    mem_spec_limit = reserve_for(
+        measured,
+        reserve_mb=reserve_mb,
+        reserve_frac=reserve_frac,
+        reserve_min_mb=reserve_min_mb,
+    )
+    schedulable = measured - mem_spec_limit
     if schedulable <= 0:
         raise ClusterError(
             f"MemSpecLimit {mem_spec_limit} leaves nothing schedulable out of "
-            f"RealMemory {real_memory}. Lower it with --mem-spec-limit."
+            f"RealMemory {measured}. Lower it with --mem-spec-limit."
         )
     info(
-        f"RealMemory={real_memory}, MemSpecLimit={mem_spec_limit} reserved for the "
+        f"RealMemory={measured}, MemSpecLimit={mem_spec_limit} reserved for the "
         f"system, {schedulable} MB per node for jobs"
     )
-    return real_memory, mem_spec_limit
+    return measured, mem_spec_limit

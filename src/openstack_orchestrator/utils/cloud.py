@@ -8,13 +8,13 @@ be configured twice.
 import base64
 import json
 import re
-import sys
 import time
 import urllib.request
 
 import openstack
 
 from openstack_orchestrator.utils.config import METADATA
+from openstack_orchestrator.utils.console import warn
 from openstack_orchestrator.utils.errors import ClusterError
 from openstack_orchestrator.utils.userdata import compute_user_data
 
@@ -126,10 +126,7 @@ def api_retry(fn, *a, tries=5, delay=10, **kw):
             if not transient:
                 raise
             if attempt < tries - 1:
-                print(
-                    f"warning: API call failed ({type(e).__name__}), retrying in {delay}s",
-                    file=sys.stderr,
-                )
+                warn(f"API call failed ({type(e).__name__}), retrying in {delay}s")
                 time.sleep(delay)
     raise last
 

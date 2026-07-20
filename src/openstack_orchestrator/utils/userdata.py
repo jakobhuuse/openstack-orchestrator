@@ -1,6 +1,6 @@
 """The cloud-config a compute node boots from.
 
-Kept apart from the API code that submits it: this is a shell script in a
+Kept apart from the API code that submits it. This is a shell script in a
 string, and reading it should not mean scrolling past OpenStack calls.
 """
 

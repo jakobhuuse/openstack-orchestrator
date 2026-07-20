@@ -34,9 +34,9 @@ def resolve_targets(conn, cluster_name, specs):
         if name not in by_name:
             known = ", ".join(sorted(by_name)) or "none"
             raise ClusterError(
-                f"no compute node named {name!r} in cluster {cluster_name}.\n"
-                f"Known nodes: {known}\n"
-                f"An index that does not exist is a job for `cluster up`, which fills gaps back in."
+                f"no compute node named {name!r} in cluster {cluster_name}.",
+                f"Known nodes: {known}",
+                "An index that does not exist is a job for `cluster up`, which fills gaps back in.",
             )
         targets[name] = by_name[name]
     return targets
@@ -73,6 +73,18 @@ def replace_nodes(conn, facts, cluster_name, targets, flavor_ids):
     # Mark them DOWN before they disappear, so the controller stops scheduling
     # onto nodes that are about to stop existing.
     scontrol_update(list(targets), "DOWN", "cluster rebuild")
+
+    # Drop them from the export before deleting, not after the replacements are
+    # up. A deleted node's address returns to the pool immediately, while the
+    # rebuild still has to wait out wait_gone and wait_active. Leaving it
+    # exported across that window offers read-write /data to whatever the
+    # address is reissued to, which may be another project's instance.
+    if data_device():
+        survivors = [
+            ip for name, ip in node_entries(conn, facts, cluster_name) if name not in targets
+        ]
+        info(f"dropping the {len(targets)} node(s) being rebuilt from the /data export")
+        write_exports(survivors)
 
     for name, srv in targets.items():
         info(f"deleting {name}")

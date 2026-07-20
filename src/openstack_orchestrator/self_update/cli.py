@@ -6,6 +6,7 @@ import typer
 
 from openstack_orchestrator.utils import ClusterError
 from openstack_orchestrator.utils.config import require_root
+from openstack_orchestrator.utils.console import fail, ok
 
 from . import installed_version, record_pin, running_version, upgrade
 
@@ -37,17 +38,17 @@ def self_update_command(
         if not keep_pin and after != "unknown":
             record_pin(after)
     except ClusterError as exception:
-        typer.secho(f"self-update failed: {exception}", fg=typer.colors.RED, err=True)
+        fail("self-update", exception)
         raise typer.Exit(1) from exception
 
     if output:
         typer.echo(output)
 
     if after == before:
-        typer.secho(f"already on {after}, nothing changed", fg=typer.colors.GREEN)
+        ok(f"already on {after}, nothing changed")
         return
 
-    typer.secho(f"{before} -> {after}", fg=typer.colors.GREEN)
+    ok(f"{before} -> {after}")
     typer.echo(
         "The next `cluster` you run is the new version. If this release changed "
         "the head's\nsystem configuration, apply it with: sudo cluster-head-setup"

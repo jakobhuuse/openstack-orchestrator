@@ -83,14 +83,6 @@ def wait_for_ssh(ip, deadline):
     return False
 
 
-def measure_memory(ip):
-    """Ask a real node how much memory it actually has."""
-    r = ssh(ip, "awk '/^MemTotal:/{print int($2/1024)}' /proc/meminfo")
-    if r.returncode != 0 or not r.stdout.strip().isdigit():
-        return None
-    return int(r.stdout.strip())
-
-
 def push_hosts(ip, restart_slurmd):
     """Copy the head's /etc/hosts to a node, so names resolve cluster-wide."""
     payload = base64.b64encode(Path("/etc/hosts").read_text().encode()).decode()

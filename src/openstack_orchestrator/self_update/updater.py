@@ -1,8 +1,6 @@
 """Upgrading the orchestrator on the head node.
 
-Only the head runs this package: compute nodes get munge, slurmd and Apptainer
-and nothing else. So an upgrade here is a local operation with no cluster-wide
-consequence, and nothing has to be drained or restarted for it.
+Only the head runs this package.
 """
 
 import os
@@ -24,11 +22,8 @@ UPGRADE_TIMEOUT = 300
 
 
 def uv_env():
-    """Environment for uv, pointing it at the head's system-wide tool install.
-
-    Set explicitly rather than inherited: the bootstrap exported these for the
-    one shell that ran it, so by the time anyone runs this they are long gone
-    and uv would default to the calling user's own directory.
+    """
+    Environment for uv, pointing it at the head's system-wide tool install.
     """
     env = dict(os.environ)
     env.setdefault("UV_TOOL_DIR", UV_TOOL_DIR)
@@ -41,11 +36,11 @@ def uv_path():
     uv = shutil.which("uv", path=f"{UV_TOOL_BIN_DIR}:{os.environ.get('PATH', '')}")
     if not uv:
         raise ClusterError(
-            "uv is not installed, so this head cannot upgrade itself.\n"
+            "uv is not installed, so this head cannot upgrade itself.",
             "It is what installed the orchestrator in the first place, so a head "
-            "missing it was not built from head.yaml.\n"
+            "missing it was not built from head.yaml.",
             "Install it with: curl -fsSL https://astral.sh/uv/install.sh | "
-            "UV_INSTALL_DIR=/usr/local/bin sh"
+            "UV_INSTALL_DIR=/usr/local/bin sh",
         )
     return uv
 
@@ -91,8 +86,9 @@ def upgrade(target=None):
     output = (r.stdout + r.stderr).strip()
     if r.returncode != 0:
         raise ClusterError(
-            f"uv failed to install the new version:\n{output}\n"
-            f"The currently installed version is untouched, so this head still works."
+            "uv failed to install the new version:",
+            output,
+            "The currently installed version is untouched, so this head still works.",
         )
     return output
 
