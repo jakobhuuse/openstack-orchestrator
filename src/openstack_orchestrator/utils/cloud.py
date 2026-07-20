@@ -1,0 +1,212 @@
+"""Everything that talks to the OpenStack API.
+
+The head discovers its own image, network, subnet and security groups and
+reuses them for every compute node, so nothing about the cluster's shape has to
+be configured twice.
+"""
+
+import base64
+import json
+import re
+import sys
+import time
+import urllib.request
+
+import openstack
+
+from openstack_orchestrator.utils.config import METADATA
+from openstack_orchestrator.utils.errors import ClusterError
+from openstack_orchestrator.utils.userdata import compute_user_data
+
+
+def connect():
+    try:
+        return openstack.connect(cloud="openstack")
+    except Exception as e:  # noqa: BLE001 - surface any auth/config problem plainly
+        raise ClusterError(f"could not connect to OpenStack: {e}") from e
+
+
+def attr(obj, name, default=None):
+    """Read a field from an SDK object or a plain dict.
+
+    The SDK returns nested things like server.image and server.flavor as objects
+    in some versions and dicts in others, and the head runs whatever Ubuntu
+    packages that day.
+    """
+    if obj is None:
+        return default
+    if isinstance(obj, dict):
+        return obj.get(name, default)
+    return getattr(obj, name, default)
+
+
+def self_id():
+    """Our own instance UUID, straight from the metadata service."""
+    try:
+        with urllib.request.urlopen(METADATA, timeout=10) as r:
+            return json.load(r)["uuid"]
+    except Exception as e:  # noqa: BLE001
+        raise ClusterError(f"could not read instance metadata: {e}") from e
+
+
+def discover(conn):
+    """Everything about the cluster's shape, learned from the head itself.
+
+    Compute nodes are built to match the head, so image/network/security groups
+    are never configured by hand and cannot drift apart.
+    """
+    server = conn.compute.get_server(self_id())
+    if server is None:
+        raise ClusterError(
+            "could not find this instance via the API. Check the credential's project."
+        )
+
+    net_name = next(iter(server.addresses), None)
+    if not net_name:
+        raise ClusterError("this instance has no network attached")
+
+    fixed_ip = None
+    for addr in server.addresses[net_name]:
+        if addr.get("OS-EXT-IPS:type") == "fixed":
+            fixed_ip = addr["addr"]
+            break
+    if not fixed_ip:
+        raise ClusterError(f"no fixed IP found on network {net_name}")
+
+    network = conn.network.find_network(net_name, ignore_missing=False)
+    subnets = list(conn.network.subnets(network_id=network.id))
+    if not subnets:
+        raise ClusterError(f"network {net_name} has no subnet")
+    cidrs = [s.cidr for s in subnets]
+
+    groups = [n for n in (attr(g, "name") for g in (server.security_groups or [])) if n]
+    if not groups:
+        raise ClusterError("this instance has no security group; compute nodes could not reach it")
+
+    image_id = attr(server.image, "id")
+    if not image_id:
+        raise ClusterError("could not determine this instance's image")
+
+    return {
+        "id": server.id,
+        "name": server.name,
+        "ip": fixed_ip,
+        "network": net_name,
+        "network_id": network.id,
+        "cidrs": cidrs,
+        "security_groups": groups,
+        "image_id": image_id,
+    }
+
+
+def api_retry(fn, *a, tries=5, delay=10, **kw):
+    """Call an API function, retrying transient server-side failures.
+
+    This cloud's Nova has been seen returning 500 mid-poll with
+    oslo_db.exception.DBConnectionError, which is the control plane having a bad
+    moment, not anything wrong with the request. Building a cluster makes API
+    calls for ~15 minutes, so meeting one is likely, and a traceback there
+    strands the instances it already created.
+    """
+    last = None
+    for attempt in range(tries):
+        try:
+            return fn(*a, **kw)
+        except Exception as e:  # noqa: BLE001 - re-raised below unless transient
+            last = e
+            if isinstance(e, openstack.exceptions.HttpException):
+                # 5xx is the control plane failing. 4xx is us: a bad request, a
+                # missing resource, a credential without the role. Retrying that
+                # just delays the real error by 40 seconds.
+                transient = e.status_code is None or e.status_code >= 500
+            elif isinstance(e, openstack.exceptions.SDKException):
+                transient = True  # connection/timeout failures below HTTP
+            else:
+                raise  # not an API problem at all, do not mask it
+            if not transient:
+                raise
+            if attempt < tries - 1:
+                print(
+                    f"warning: API call failed ({type(e).__name__}), retrying in {delay}s",
+                    file=sys.stderr,
+                )
+                time.sleep(delay)
+    raise last
+
+
+def wait_gone(conn, srv, timeout=300):
+    """Poll until a deleted server actually disappears, so its name and index
+    are free before we recreate it."""
+    end = time.time() + timeout
+    while time.time() < end:
+        if api_retry(conn.compute.find_server, srv.id, ignore_missing=True) is None:
+            return
+        time.sleep(5)
+    raise ClusterError(f"{srv.name} did not finish deleting within {timeout}s")
+
+
+def wait_active(conn, srv, timeout=900):
+    """Poll a server to ACTIVE, tolerating transient API failures."""
+    end = time.time() + timeout
+    while time.time() < end:
+        s = api_retry(conn.compute.get_server, srv.id)
+        if s.status == "ACTIVE":
+            return s
+        if s.status == "ERROR":
+            raise ClusterError(f"{srv.name} went to ERROR. Check it in Horizon, then re-run.")
+        time.sleep(5)
+    raise ClusterError(f"{srv.name} was still {s.status} after {timeout}s. Re-run `cluster up`.")
+
+
+def node_index(name):
+    m = re.search(r"-(\d+)$", name)
+    return int(m.group(1)) if m else 0
+
+
+def existing_nodes(conn, cluster_name):
+    """Compute nodes this tool created, identified by metadata we set ourselves.
+
+    Nothing else is ever touched: `down` can only delete what `up` tagged.
+    """
+    out = []
+    for s in api_retry(lambda: list(conn.compute.servers(details=True))):
+        meta = s.metadata or {}
+        if meta.get("cluster") == cluster_name and meta.get("role") == "compute":
+            out.append(s)
+    return sorted(out, key=lambda s: node_index(s.name))
+
+
+def server_ip(server, net_name):
+    for addr in (server.addresses or {}).get(net_name, []):
+        if addr.get("OS-EXT-IPS:type") == "fixed":
+            return addr["addr"]
+    return None
+
+
+def node_entries(conn, facts, cluster_name):
+    """(name, fixed IP) for every compute node, which is what /etc/hosts and the
+    NFS export are both built from."""
+    entries = []
+    for s in existing_nodes(conn, cluster_name):
+        ip = server_ip(api_retry(conn.compute.get_server, s.id), facts["network"])
+        if not ip:
+            raise ClusterError(f"{s.name} has no fixed IP")
+        entries.append((s.name, ip))
+    return entries
+
+
+def create_compute_node(conn, facts, cluster_name, name, flavor_id):
+    """Create one compute node matching the head's image, network and groups.
+
+    The metadata is what makes the node ours: `down`, `rebuild` and the /data
+    export all identify this cluster's nodes by these two keys and nothing else.
+    """
+    return conn.compute.create_server(
+        name=name,
+        image_id=facts["image_id"],
+        flavor_id=flavor_id,
+        networks=[{"uuid": facts["network_id"]}],
+        security_groups=[{"name": g} for g in facts["security_groups"]],
+        user_data=base64.b64encode(compute_user_data(facts, name).encode()).decode(),
+        metadata={"cluster": cluster_name, "role": "compute"},
+    )

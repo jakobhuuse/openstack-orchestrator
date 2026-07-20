@@ -1,11 +1,30 @@
-# Your filled-in launch template. Holds the OpenStack application credential.
-# Only head.yaml.example is tracked.
-head.yaml
-
+# Python
 __pycache__/
 *.py[cod]
-.venv/
-venv/
+*.egg-info/
+.eggs/
 build/
 dist/
-*.egg-info/
+
+# Virtual envs / uv
+.venv/
+env/
+ENV/
+
+# Ruff / pytest caches
+.ruff_cache/
+.pytest_cache/
+.coverage
+.coverage.*
+coverage.xml
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+
+# Claude
+CLAUDE.md
+.claude/
+
+head.yaml

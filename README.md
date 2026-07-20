@@ -30,13 +30,40 @@ uv run cluster --help
 
 ## Repository layout
 
-| Path                                          | Purpose                                                        |
-| --------------------------------------------- | -------------------------------------------------------------- |
-| `head.yaml.example`                           | Launch template. Copy to `head.yaml` (git-ignored) and fill in. |
-| `src/openstack_orchestrator/cluster.py`       | The `cluster` command. Everything that talks to the API.       |
-| `src/openstack_orchestrator/head-setup.sh`    | Idempotent head bootstrap, run as `cluster-head-setup`.        |
+Everything lives under `src/openstack_orchestrator/`. Each subcommand is its own package holding a `cli.py` and the module that does the work, composed by the top-level `cli.py`. A `cli.py` only declares arguments, prompts, and renders results, so the logic beside it stays callable and testable on its own.
 
-**Secrets never go in a tracked file.** Your application credential goes only in `head.yaml`, which is git-ignored. `head.yaml.example` is tracked and must stay free of real values.
+| Path                                  | Purpose                                                          |
+| ------------------------------------- | ---------------------------------------------------------------- |
+| `cli.py`                              | Mounts every subcommand. The `cluster` entry point.              |
+| `up/nodes.py`                         | Creating compute nodes and wiring them into SLURM.               |
+| `rebuild/replace.py`                  | Replacing specific nodes in place.                               |
+| `down/teardown.py`                    | Deleting this cluster's compute nodes.                           |
+| `volume/manage.py`                    | Creating, attaching and detaching the `/data` volume.            |
+| `status/report.py`, `flavors/listing.py` | Gathering what those commands display.                        |
+| `self_update/updater.py`              | Upgrading the orchestrator on the head.                          |
+| `head/`                               | Everything about the head itself, before and during its life.    |
+| `utils/cloud.py`                      | Everything that talks to the OpenStack API.                      |
+| `utils/slurm.py`                      | `slurm.conf`, `/etc/hosts`, `scontrol`, the memory arithmetic.   |
+| `utils/storage.py`                    | The `/data` filesystem, mount and NFS export.                    |
+| `utils/remote.py`                     | SSH to compute nodes, and the keys that make it work.            |
+| `utils/userdata.py`                   | The cloud-config a compute node boots from.                      |
+| `utils/config.py`                     | Paths and reading and writing `cluster.env`.                     |
+| `utils/console.py`, `utils/errors.py` | Progress output; the one exception the CLI layer renders.        |
+
+Failures are raised as `ClusterError` rather than exiting, so how an error looks stays the command layer's decision.
+
+`head/` holds the two commands that cannot assume a cluster exists, which is why they are separate console scripts rather than `cluster` subcommands:
+
+| Path                       | Purpose                                                            |
+| -------------------------- | ------------------------------------------------------------------ |
+| `head/template.py`         | Renders the launch template. Backs `cluster-head-yaml`.            |
+| `head/setup.py`            | Runs the bootstrap. Backs `cluster-head-setup`.                    |
+| `head/head.yaml.example`   | The tracked launch template, with `CHANGEME` placeholders.         |
+| `head/head-setup.sh`       | The bootstrap itself.                                              |
+
+The two non-Python files sit inside the package rather than at the repo root because both are read at runtime by an installed copy that has no checkout to look at.
+
+**Secrets never go in a tracked file.** `head.yaml.example` is tracked and must stay free of real values, which a test enforces. The rendered output goes to stdout, so in the normal flow it never becomes a file at all.
 
 ## Prerequisites
 
@@ -65,13 +92,31 @@ _Identity → Application Credentials → Create_:
 - Set an expiry.
 - Copy the ID and secret. The secret is shown once.
 
-### 2. OpenStack: launch the head node
+### 2. Generate the launch template
 
-Make your own copy and fill it in. Edit the copy, never the tracked `.example`:
+Download `clouds.yaml` for that application credential from Horizon, then render the launch template from it. No checkout and no install are needed, `uvx` fetches the package for the one command:
 
 ```bash
-cp head.yaml.example head.yaml     # head.yaml is git-ignored
+uvx --from openstack-orchestrator cluster-head-yaml | pbcopy
 ```
+
+It reads `auth_url` and the credential from `clouds.yaml`, so nothing is retyped, and it authenticates against Keystone first to check the credential actually carries a role that can create servers and volumes. That check is worth having: a `reader` credential builds a head that boots perfectly and only fails later, at the first `cluster volume create`. Only Keystone is contacted, so this still works on tenants that firewall the rest of the API.
+
+Useful flags:
+
+| Flag | Meaning |
+|---|---|
+| `--cloud NAME` | Which `clouds.yaml` entry to read. Default `openstack`. |
+| `--name NAME` | `CLUSTER_NAME`, which also names the compute nodes. Default `cp`. |
+| `--package SPEC` | Override the pinned version. Defaults to the version generating it. |
+| `-o PATH` | Write to a file instead of stdout. The file holds the secret in cleartext. |
+| `--no-verify` | Skip the Keystone check, for generating offline. |
+
+Output goes to stdout and diagnostics to stderr, so the pipe above carries only the template. **There is deliberately no `head.yaml` in the normal flow.** A file holding an application credential that no local program ever reads is a liability with nothing to offset it, and piping straight to the clipboard skips it entirely. `-o` exists for when you want one anyway, and writes it `0600`.
+
+To fill it in by hand instead, [head.yaml.example](src/openstack_orchestrator/head/head.yaml.example) is the same template with `CHANGEME` placeholders.
+
+### 3. OpenStack: launch the head node
 
 _Compute → Instances → Launch Instance_, then one row per tab of the wizard:
 
@@ -83,7 +128,7 @@ _Compute → Instances → Launch Instance_, then one row per tab of the wizard:
 | Networks | Your tenant network |
 | Security Groups | `cp-cluster` |
 | Key Pair | Yours |
-| Configuration | Paste your edited `head.yaml` into **Customization Script** |
+| Configuration | Paste the generated template into **Customization Script** |
 
 **Create New Volume** defaults to _Yes_, which boots the instance off a new Cinder volume, leaves the flavor's disk unused, and outlives the instance. That volume is **not** `/data`.
 
@@ -91,7 +136,7 @@ Your key pair is propagated to every compute node the head creates, which is how
 
 The head boots and installs itself. **It creates nothing else**. That is deliberate. Those choices are made on the head with the commands below, where you can see what is actually available and get errors immediately, instead of guessing at launch and then reading cloud-init logs to find out what went wrong.
 
-### 3. Build the cluster from the head
+### 4. Build the cluster from the head
 
 Wait for the instance to boot, associate a floating IP, then:
 
@@ -113,7 +158,7 @@ Attach the volume before `cluster up`, so `/data` is exported by the time comput
 
 ## `cluster` command reference
 
-Installed on the head as `/usr/local/bin/cluster`. Every command reads its credential from `/etc/cluster/cluster.env`, written from your `head.yaml` at launch.
+Installed on the head as `/usr/local/bin/cluster`. Every command reads its credential from `/etc/cluster/cluster.env`, written from the launch template at launch.
 
 | Command                 | Needs sudo | What it does                                                        |
 | ----------------------- | ---------- | ------------------------------------------------------------------- |
@@ -122,8 +167,10 @@ Installed on the head as `/usr/local/bin/cluster`. Every command reads its crede
 | `cluster volume create` | **yes**    | Create a new Cinder volume                                          |
 | `cluster volume attach` | **yes**    | Attach a volume, set it up as `/data`, export it                    |
 | `cluster up`            | **yes**    | Create or scale compute nodes, then wire up SLURM                   |
+| `cluster rebuild`       | **yes**    | Replace specific compute nodes in place                             |
 | `cluster status`        | **yes**    | Instances plus `sinfo`                                              |
 | `cluster down`          | **yes**    | Delete this cluster's compute nodes                                 |
+| `cluster self-update`   | **yes**    | Upgrade the orchestrator on this head                               |
 | `cluster facts`         | no         | Print discovered facts as shell vars (used by `cluster-head-setup`) |
 
 `sudo` is needed by anything that reads `CLUSTER_NAME` from `cluster.env`, which is root-only because it holds the application credential, plus anything that writes system state. `flavors` and `volume list` only talk to the API, so they run as `ubuntu`.
@@ -251,6 +298,29 @@ sudo cluster up --nodes 12 --flavor m1.large                     # add 4 more
 sudo cluster up --nodes 8 --flavor m1.large --mem-spec-limit 6144
 ```
 
+### `cluster rebuild`
+
+| Argument  | Required | Default | Meaning                                              |
+| --------- | -------- | ------- | ---------------------------------------------------- |
+| `NODE...` | **yes**  | —       | Nodes to rebuild, by name or bare index (positional) |
+| `--yes`   | no       | off     | Skip the confirmation prompt                         |
+| `--force` | no       | off     | Rebuild even while jobs are running on them          |
+
+Deletes the named compute nodes and creates replacements under the same names, at the same indices, on the same flavors.
+
+```bash
+sudo cluster rebuild cp-compute-3
+sudo cluster rebuild 3 7 11          # bare indices work too
+```
+
+This is for a node that is **wedged rather than missing**. `cluster up` cannot help there, because it only fills in indices that are absent, and a broken node is present. Reach for this when a node is `down`/`drain` with a stale munge key, when cloud-init failed partway, or when `/data` will not come back on it.
+
+Each node keeps its current flavor. Rebuilding onto a different one is deliberately not offered: `slurm.conf` carries a single `CPUs`/`RealMemory` line covering every node, so a node on a different flavor would be described by a config that does not match it. Changing flavors is a whole-cluster operation, which is `cluster down` followed by `cluster up`.
+
+It refuses while jobs are running on the targets, since rebuilding kills them. `--force` overrides.
+
+Because a replacement comes up on a **new address**, the rebuild rewrites `/etc/hosts` and the `/data` export for the whole cluster, restarts `slurmctld` (addresses are only resolved at daemon start), and pushes the new `/etc/hosts` to every node. Only the rebuilt nodes get `slurmd` restarted, so jobs on untouched nodes are left alone.
+
 ### `cluster status`
 
 No arguments. Prints the head's own placement, the compute nodes with status/IP/flavor, and `sinfo`.
@@ -264,6 +334,28 @@ No arguments. Prints the head's own placement, the compute nodes with status/IP/
 Deletes only instances tagged `cluster=<CLUSTER_NAME>` **and** `role=compute`, so it can never touch the head or anything it did not create. Lists what it is about to delete and asks you to type the cluster name. `--yes` skips the prompt for scripts.
 
 It then drops the deleted nodes from the `/data` export without waiting for the deletes to finish. Their addresses return to the pool and can be reissued to another project's instance, which would otherwise inherit read-write access to `/data`.
+
+### `cluster self-update`
+
+| Argument           | Required | Default | Meaning                                            |
+| ------------------ | -------- | ------- | -------------------------------------------------- |
+| `--version X.Y.Z`  | no       | latest  | Install this exact version, which is how you roll back |
+| `--keep-pin`       | no       | off     | Leave `CLUSTER_PACKAGE` in `cluster.env` unchanged |
+
+Upgrades the orchestrator on the head and reports what moved:
+
+```bash
+sudo cluster self-update              # to the latest release
+sudo cluster self-update --version 1.0.0   # roll back
+```
+
+Only the head runs this package. Compute nodes get munge, slurmd and Apptainer and nothing else, so an upgrade needs no draining, touches no running job, and leaves the cluster alone. The next `cluster` you run is the new version.
+
+It updates `CLUSTER_PACKAGE` in `cluster.env` to match what it just installed. That pin is what a re-run of the bootstrap reads, so leaving it stale would mean a later repair quietly reinstalling the old version. `--keep-pin` opts out. The rewrite replaces that one line and preserves the rest of the file, and is done by renaming a temporary file over the original, because `cluster.env` is the only copy of your application credential.
+
+`--version` goes through `uv tool install --force` rather than `uv tool upgrade`, which only ever moves forward. That is what makes rolling back possible.
+
+If a release changes the head's system configuration, apply it with `sudo cluster-head-setup`, which is idempotent.
 
 ### `cluster facts`
 
@@ -304,10 +396,10 @@ For a worked example of a Nextflow pipeline built to run on a cluster like this,
 
 ### The head
 
-- **No `cluster` command after boot**: the bootstrap never finished. `cloud-init status --long`, then `sudo tail -50 /var/log/cloud-init-output.log`. Most likely it could not install `CLUSTER_PACKAGE`, or `cluster-head-setup` refused because a `CHANGEME` placeholder was still in place, which means the `.example` got pasted instead of your filled-in `head.yaml`.
+- **No `cluster` command after boot**: the bootstrap never finished. `cloud-init status --long`, then `sudo tail -50 /var/log/cloud-init-output.log`. Most likely it could not install `CLUSTER_PACKAGE`, or `cluster-head-setup` refused because a `CHANGEME` placeholder was still in place, which means the raw `.example` got pasted instead of a generated template.
 - **`cluster` exists but every command fails with 403 / "could not connect"**: the credential is wrong or expired. Note the head boots **fine** with a `reader` credential, because setup only reads. You find out at the first `volume create` or `up`. It needs the `member` role.
 - **Re-running the head setup**: `sudo cluster-head-setup` is idempotent and is how you recover a head that came up wrong. It will not regenerate the munge key or SSH key if they exist, so it will not orphan running compute nodes.
-- **Upgrading the orchestrator on a live head**: `sudo uv tool upgrade openstack-orchestrator`, then `sudo cluster-head-setup` to re-apply anything that changed. Compute nodes are unaffected until the next `cluster up`.
+- **Upgrading the orchestrator on a live head**: `sudo cluster self-update`. Do not reach for `uv tool upgrade` directly: the bootstrap installed the tool into `/opt/uv/tools`, and uv only looks there if `UV_TOOL_DIR` is set, which it is not in a normal shell. `self-update` sets it for you.
 
 ### Storage
 
@@ -317,12 +409,15 @@ For a worked example of a Nextflow pipeline built to run on a cluster like this,
 
 ### SLURM
 
+- **`slurmctld` refuses to start: "read '<other>' from the state files in StateSaveLocation"**: `ClusterName` is derived from `CLUSTER_NAME`, and it changed. Slurm keeps the name it last ran under in `/var/spool/slurmctld/clustername` and refuses to start against a mismatch, because two clusters sharing a `StateSaveLocation` would corrupt it. If the new name is the one you want, drop the stale file and start again: `sudo systemctl stop slurmctld && sudo rm /var/spool/slurmctld/clustername && sudo systemctl start slurmctld`. Queued jobs do not survive this.
 - **Nodes `INVAL`, `Reason=Low RealMemory (reported:X < configured:Y)`**: SLURM rejects any node reporting less memory than `slurm.conf` claims. `cluster up` measures a node to avoid this, so you only see it after editing by hand. Set `RealMemory` at or below the reported number, then `sudo scontrol reconfigure`. No fan-out needed: the head holds the only copy.
 - **Jobs stuck `PD` forever on healthy idle nodes**: the job asks for more than any node offers. `scontrol show job <id>` shows `Reason=Resources`; compare what it requested against `EST JOB MEM` from `cluster flavors`. No number of nodes fixes a job that fits on none of them.
 - **Getting a shell on a compute node**: from the head, `ssh cp-compute-3`. No sudo, no agent forwarding, no `-i`. Compute nodes have no floating IP, so this only works from the head, which is also the only place the key lives.
 - **A node answers SSH with "Please login as the user ubuntu rather than the user root"**: that node predates the fix below and its copy of *your* key is booby-trapped. Use `ssh cp-compute-N`, which uses the head's key instead and is unaffected. `cluster up` used to copy `/root/.ssh/authorized_keys` from the head verbatim onto each node's `ubuntu` account, and on an Ubuntu cloud image your key sits in root's file behind a forced command that prints exactly that line and hangs up. Nodes created now get a stripped key. Existing nodes keep the bad entry until rebuilt.
 - **`slurmd` never starts on a compute node**: it retries every 15s until the controller answers, so give it a minute. If it persists, `ssh cp-compute-N` and check `systemctl status slurmd` and `journalctl -u slurmd`.
-- **Nodes `down`/`drain`, "Munge decode failed"**: the node's munge key does not match the head's. `chrony` keeps clocks synced, so the usual cause is a node left over from a **previous head**: each head generates its own key. Delete and recreate them: `sudo cluster down && sudo cluster up --nodes N --flavor F`.
+- **Nodes `down`/`drain`, "Munge decode failed"**: the node's munge key does not match the head's. `chrony` keeps clocks synced, so the usual cause is a node left over from a **previous head**: each head generates its own key. Rebuild the affected ones: `sudo cluster rebuild 3 4`. If every node is affected, `sudo cluster down && sudo cluster up --nodes N --flavor F` is faster.
+- **A rebuilt node comes back DOWN and stays there**: `ReturnToService=2` returns a DOWN node to service when it re-registers, but only *with a valid configuration*, so this is a config mismatch rather than a stuck state. Almost always it is the `Low RealMemory` case above. `scontrol show node <name>` gives the reason.
+- **A node stuck `drain` rather than `down`**: `ReturnToService` governs DOWN only, so a drained node stays drained no matter what it reports at registration. Clear it with `sudo scontrol update NodeName=<name> State=RESUME`, or rebuild it.
 
 ### Containers
 
