@@ -182,15 +182,15 @@ Installed on the head as `/usr/local/bin/cluster`. Every command reads its crede
 No arguments. Lists every flavor your credential can see, sorted by memory.
 
 ```text
-NAME               VCPUS   RAM MB  DISK  EST JOB MEM
-m1.small               2     4096    10         1779
-m1.medium              4     8192    20         5657
-m1.large              16    51200    40        43339
+NAME               VCPUS   RAM MB  DISK
+m1.small               2     4096    10
+m1.medium              4     8192    20
+m1.large              16    51200    40
 ```
 
-`RAM MB` is the flavor's nominal memory. `EST JOB MEM` is what is left for jobs after the kernel's cut and `MemSpecLimit`, and it is the only one of the two you can actually schedule against.
+`RAM MB` is **nominal**, as OpenStack reports it. A booted node reports somewhat less than this, and `cluster up` reserves a further slice for the kernel, slurmd and the NFS client, so what a job can actually request is lower again.
 
-It is a deliberately conservative estimate, because no node exists yet to measure. `cluster up` measures a real booted node and configures from that instead.
+There is deliberately no estimated column. Deriving one means guessing what a node will report and then applying the reservation on top, and printing that would look measured when it is a guess. `cluster up` reads the real figure off a booted node and prints the `RealMemory` and `MemSpecLimit` it configured.
 
 A node must fit the **largest single job** you will submit, or that job pends forever however many nodes you add.
 
@@ -260,7 +260,7 @@ It also sizes the nfsd thread pool, in `/etc/nfs.conf.d/threads.conf`. The stock
 
 The tradeoff is that a head crash can lose already-acknowledged writes without the client being told. **After a head crash, re-run from scratch rather than resuming**, since a resumed run can reuse a work-directory file that was silently truncated.
 
-**Tuning the thread pool.** `NFSD_THREADS` in `cluster.py` is a starting point sized for the number of clients, not a derived answer. Threads are cheap to over-provision, since idle ones are sleeping kernel threads blocked on I/O rather than burning CPU, so they do not meaningfully compete with `slurmctld` or a driver process. Under-provisioning just makes requests queue. Check it under real load:
+**Tuning the thread pool.** `--nfsd-threads` defaults to 128, a starting point sized for the number of clients rather than a derived answer. Threads are cheap to over-provision, since idle ones are sleeping kernel threads blocked on I/O rather than burning CPU, so they do not meaningfully compete with `slurmctld` or a driver process. Under-provisioning just makes requests queue. Check it under real load:
 
 ```bash
 cat /proc/fs/nfsd/pool_stats   # pool packets-arrived sockets-enqueued threads-woken threads-timedout
@@ -284,13 +284,21 @@ It finds the device by watching for the one that appears after the attach, so a 
 | --------------------- | -------- | ----------------------------- | ------------------------------------------------ |
 | `--nodes N`           | **yes**  | —                             | Total compute nodes wanted, not how many to add  |
 | `--flavor NAME`       | **yes**  | —                             | Flavor for compute nodes (see `cluster flavors`) |
-| `--mem-spec-limit MB` | no       | 10% of `RealMemory`, min 2048 | Memory reserved per node for the system          |
+| `--mem-spec-limit MB` | no       | the fraction below            | Memory reserved per node, as an absolute figure  |
+| `--mem-reserve-frac` | no       | `0.10`                        | Fraction of `RealMemory` reserved for the system |
+| `--mem-reserve-min MB` | no     | `2048`                        | Floor under the reserved memory, for small flavors |
 
 Creates compute nodes to match the head's own image, network and security groups, waits for them, measures one, then writes `slurm.conf` and `/etc/hosts` and starts the cluster. It also adds the new nodes to the `/data` export, so `up` is what grants them access to shared storage.
 
 `--nodes` is a **target**. It is idempotent and additive: with 4 nodes running, `--nodes 8` creates 4 more. It never deletes, so a lower number creates nothing. Gaps are filled by index, so if you deleted `cp-compute-2` by hand, the next run recreates that one rather than colliding with `cp-compute-3`.
 
-`--mem-spec-limit` is subtracted from `RealMemory` when scheduling and reserves memory for the kernel, sshd, slurmd and the NFS client. Raise it if jobs on this cluster are known to use their full allocation and you want more headroom; lower it to squeeze out more schedulable memory.
+The reservation is subtracted from `RealMemory` when scheduling, and covers the kernel, sshd, slurmd and the NFS client. By default it is `--mem-reserve-frac` of `RealMemory` with `--mem-reserve-min` as a floor, so small flavors still keep enough back. `--mem-spec-limit` sets it outright and overrides both.
+
+Raise it if jobs on this cluster are known to use their full allocation and you want more headroom, lower it to squeeze out more schedulable memory.
+
+`RealMemory` is exactly what the measured node reported. Nothing is held back from it, because `MemSpecLimit` is the mechanism Slurm provides for keeping memory out of the scheduler's reach, and applying a second allowance on top would just be capacity given away twice.
+
+`cluster flavors` accepts the same `--mem-reserve-frac` and `--mem-reserve-min`, because its estimate is only meaningful if it assumes what `cluster up` will actually configure. Pass the same values to both if you change them.
 
 ```bash
 sudo cluster up --nodes 8 --flavor m1.large
@@ -334,6 +342,8 @@ No arguments. Prints the head's own placement, the compute nodes with status/IP/
 Deletes only instances tagged `cluster=<CLUSTER_NAME>` **and** `role=compute`, so it can never touch the head or anything it did not create. Lists what it is about to delete and asks you to type the cluster name. `--yes` skips the prompt for scripts.
 
 It then drops the deleted nodes from the `/data` export without waiting for the deletes to finish. Their addresses return to the pool and can be reissued to another project's instance, which would otherwise inherit read-write access to `/data`.
+
+Finally it undoes the rest of what `cluster up` wrote: it clears the managed `/etc/hosts` block back to just the head, stops `slurmctld`, and removes the generated `slurm.conf` and `cgroup.conf`. Deleting the instances tells SLURM nothing on its own, so without this `sinfo` goes on listing nodes that no longer exist. The head is left looking exactly as it did before its first `cluster up`, and the next `up` writes all of it again.
 
 ### `cluster self-update`
 
@@ -411,7 +421,7 @@ For a worked example of a Nextflow pipeline built to run on a cluster like this,
 
 - **`slurmctld` refuses to start: "read '<other>' from the state files in StateSaveLocation"**: `ClusterName` is derived from `CLUSTER_NAME`, and it changed. Slurm keeps the name it last ran under in `/var/spool/slurmctld/clustername` and refuses to start against a mismatch, because two clusters sharing a `StateSaveLocation` would corrupt it. If the new name is the one you want, drop the stale file and start again: `sudo systemctl stop slurmctld && sudo rm /var/spool/slurmctld/clustername && sudo systemctl start slurmctld`. Queued jobs do not survive this.
 - **Nodes `INVAL`, `Reason=Low RealMemory (reported:X < configured:Y)`**: SLURM rejects any node reporting less memory than `slurm.conf` claims. `cluster up` measures a node to avoid this, so you only see it after editing by hand. Set `RealMemory` at or below the reported number, then `sudo scontrol reconfigure`. No fan-out needed: the head holds the only copy.
-- **Jobs stuck `PD` forever on healthy idle nodes**: the job asks for more than any node offers. `scontrol show job <id>` shows `Reason=Resources`; compare what it requested against `EST JOB MEM` from `cluster flavors`. No number of nodes fixes a job that fits on none of them.
+- **Jobs stuck `PD` forever on healthy idle nodes**: the job asks for more than any node offers. `scontrol show job <id>` shows `Reason=Resources`; compare what it requested against the `RealMemory` and `MemSpecLimit` that `cluster up` printed, or `scontrol show node <name>`. No number of nodes fixes a job that fits on none of them.
 - **Getting a shell on a compute node**: from the head, `ssh cp-compute-3`. No sudo, no agent forwarding, no `-i`. Compute nodes have no floating IP, so this only works from the head, which is also the only place the key lives.
 - **A node answers SSH with "Please login as the user ubuntu rather than the user root"**: that node predates the fix below and its copy of *your* key is booby-trapped. Use `ssh cp-compute-N`, which uses the head's key instead and is unaffected. `cluster up` used to copy `/root/.ssh/authorized_keys` from the head verbatim onto each node's `ubuntu` account, and on an Ubuntu cloud image your key sits in root's file behind a forced command that prints exactly that line and hangs up. Nodes created now get a stripped key. Existing nodes keep the bad entry until rebuilt.
 - **`slurmd` never starts on a compute node**: it retries every 15s until the controller answers, so give it a minute. If it persists, `ssh cp-compute-N` and check `systemctl status slurmd` and `journalctl -u slurmd`.

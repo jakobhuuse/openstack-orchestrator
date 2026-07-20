@@ -12,6 +12,7 @@ from openstack_orchestrator.rebuild.cli import rebuild_command
 from openstack_orchestrator.self_update.cli import self_update_command
 from openstack_orchestrator.status.cli import status_command
 from openstack_orchestrator.up.cli import up_command
+from openstack_orchestrator.utils.console import error
 from openstack_orchestrator.volume.cli import app as volume_app
 
 HELP = """Build and manage a SLURM cluster on OpenStack from the head node.
@@ -35,38 +36,23 @@ class ClusterGroup(TyperGroup):
         try:
             return super().invoke(ctx)
         except keystone_exceptions.ClientException as exception:
-            # Not an SDKException, so this escapes the handler below and would
-            # otherwise be a page of traceback. It is also the failure most
-            # people actually hit: the application credential expires, gets
-            # revoked, or Keystone is unreachable.
-            typer.secho(
-                f"authentication failed: {exception}\n"
-                f"The application credential in /etc/cluster/cluster.env is wrong, "
-                f"expired or revoked.\n"
-                f"Create a new one in Horizon under Identity -> Application "
-                f"Credentials (role 'member'),\n"
-                f"then update cluster.env and re-run.",
-                fg=typer.colors.RED,
-                err=True,
+            error(
+                f"authentication failed: {exception}",
+                "The application credential in /etc/cluster/cluster.env is wrong, "
+                "expired or revoked.",
+                "Create a new one in Horizon under Identity -> Application Credentials "
+                "(role 'member'), then update cluster.env and re-run.",
             )
             raise typer.Exit(1) from exception
         except openstack.exceptions.SDKException as exception:
-            # The useful thing to say is that `up` is additive, so whatever it
-            # already created is kept and re-running resumes rather than
-            # duplicating.
-            typer.secho(
-                f"OpenStack API error: {exception}\n"
-                f"If this looks like a server-side hiccup (500, DBConnectionError), "
-                f"just re-run.\n"
-                f"`cluster up` keeps what it already created and continues.",
-                fg=typer.colors.RED,
-                err=True,
+            error(
+                f"OpenStack API error: {exception}",
+                "If this looks like a server-side hiccup (500, DBConnectionError), just re-run.",
+                "`cluster up` keeps what it already created and continues.",
             )
             raise typer.Exit(1) from exception
         except KeyboardInterrupt as exception:
-            typer.secho(
-                "interrupted. Re-run `cluster up` to resume.", fg=typer.colors.RED, err=True
-            )
+            error("interrupted. Re-run `cluster up` to resume.")
             raise typer.Exit(1) from exception
 
 
@@ -78,12 +64,11 @@ app = typer.Typer(
     add_completion=False,
     rich_markup_mode=None,
     # A rich traceback would hide the explanations ClusterGroup attaches to an
-    # API failure, which are the whole point of catching it.
+    # API failure, which is the whole point of catching it.
     pretty_exceptions_enable=False,
     context_settings={"help_option_names": ["-h", "--help"]},
 )
 
-# Groups are mounted with add_typer; single commands are registered directly.
 app.add_typer(volume_app, name="volume")
 app.command("up")(up_command)
 app.command("rebuild")(rebuild_command)

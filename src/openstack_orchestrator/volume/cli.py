@@ -8,6 +8,7 @@ from openstack_orchestrator.utils import ClusterError
 from openstack_orchestrator.utils.cloud import connect, discover
 from openstack_orchestrator.utils.config import cluster_name as env_cluster_name
 from openstack_orchestrator.utils.config import load_env, require_root
+from openstack_orchestrator.utils.console import error, fail, note, ok
 from openstack_orchestrator.utils.slurm import running_jobs
 
 from . import attach_volume, create_volume, detach_volume, volume_rows
@@ -19,9 +20,15 @@ app = typer.Typer(
     rich_markup_mode=None,
 )
 
+# nfsd's stock 8 threads is the usual reason /data feels slow once the whole
+# cluster is on it: every node's reads and writes queue behind those 8. The
+# right number tracks how many requests the clients have in flight, NOT the
+# head's core count, so it is sized for the number of nodes you expect.
+DEFAULT_NFSD_THREADS = 128
+
 
 def _fail(action, exception):
-    typer.secho(f"volume {action} failed: {exception}", fg=typer.colors.RED, err=True)
+    fail(f"volume {action}", exception)
     raise typer.Exit(1) from exception
 
 
@@ -34,7 +41,7 @@ def volume_list() -> None:
         _fail("list", exception)
 
     if not rows:
-        typer.secho("no volumes in this project", fg=typer.colors.YELLOW)
+        note("no volumes in this project")
         return
     typer.echo(f"{'NAME':<26}{'GB':>6}  {'STATUS':<12}ATTACHED TO")
     for name, size, state, where in rows:
@@ -58,10 +65,7 @@ def volume_create(
     except ClusterError as exception:
         _fail("create", exception)
 
-    typer.secho(
-        f"created {name}. Attach it with: sudo cluster volume attach {name}",
-        fg=typer.colors.GREEN,
-    )
+    ok(f"created {name}. Attach it with: sudo cluster volume attach {name}")
 
 
 @app.command("attach")
@@ -71,6 +75,15 @@ def volume_attach(
         bool,
         typer.Option("--force-format", help="erase an existing non-xfs filesystem. Destroys data."),
     ] = False,
+    nfsd_threads: Annotated[
+        int,
+        typer.Option(
+            "--nfsd-threads",
+            min=1,
+            help="size of the nfsd thread pool serving /data. Raise it if "
+            "/proc/fs/nfsd/pool_stats shows sockets-enqueued climbing under load.",
+        ),
+    ] = DEFAULT_NFSD_THREADS,
 ) -> None:
     """Attach a volume and set it up as /data, then export it over NFS.
 
@@ -80,11 +93,11 @@ def volume_attach(
         require_root()
         conn = connect()
         facts = discover(conn)
-        attach_volume(conn, facts, env_cluster_name(load_env()), name, force_format)
+        attach_volume(conn, facts, env_cluster_name(load_env()), name, force_format, nfsd_threads)
     except ClusterError as exception:
         _fail("attach", exception)
 
-    typer.secho("done. /data is mounted and exported.", fg=typer.colors.GREEN)
+    ok("done. /data is mounted and exported.")
 
 
 @app.command("detach")
@@ -106,20 +119,18 @@ def volume_detach(
         _fail("detach", exception)
 
     if live and not force:
-        typer.secho(
-            f"{live} SLURM job(s) are still running, and every one of them can be using /data.\n"
-            f"Pulling the volume out will fail them. Wait for them to finish, or `scancel` them.\n"
-            f"Pass --force to detach anyway.",
-            fg=typer.colors.RED,
-            err=True,
+        error(
+            f"{live} SLURM job(s) are still running, and every one of them can be using /data.",
+            "Pulling the volume out will fail them. Wait for them to finish, or `scancel` them.",
+            "Pass --force to detach anyway.",
         )
         raise typer.Exit(1)
 
     if not yes:
-        typer.secho(f"About to unexport, unmount and detach {name}.", fg=typer.colors.YELLOW)
+        note(f"About to unexport, unmount and detach {name}.")
         typer.echo("Every compute node loses /data until you attach another volume.")
         if typer.prompt(f"Type the volume name ({name}) to confirm", default="").strip() != name:
-            typer.secho("confirmation did not match, nothing done", fg=typer.colors.RED)
+            error("confirmation did not match, nothing done")
             raise typer.Exit(1)
 
     try:
@@ -127,7 +138,4 @@ def volume_detach(
     except ClusterError as exception:
         _fail("detach", exception)
 
-    typer.secho(
-        f"{name} detached. Attach another with: sudo cluster volume attach NAME",
-        fg=typer.colors.GREEN,
-    )
+    ok(f"{name} detached. Attach another with: sudo cluster volume attach NAME")

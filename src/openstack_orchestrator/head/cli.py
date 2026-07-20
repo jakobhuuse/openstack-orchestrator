@@ -12,6 +12,7 @@ from typing import Annotated
 import typer
 
 from openstack_orchestrator.utils import ClusterError
+from openstack_orchestrator.utils.console import emit, fail, note
 
 from . import read_cloud, render_template, run_head_setup, verify
 
@@ -43,7 +44,7 @@ def head_setup_command() -> None:
     try:
         run_head_setup()
     except ClusterError as exception:
-        typer.secho(f"head setup failed: {exception}", fg=typer.colors.RED, err=True)
+        fail("head setup", exception)
         raise typer.Exit(1) from exception
 
 
@@ -83,20 +84,22 @@ def head_yaml_command(
         if not no_verify:
             user, project, roles = verify(auth_url, cred_id, cred_secret)
             # Diagnostics on stderr, so a pipe carries only the template.
-            typer.secho(f"==> authenticates as {user} on project {project}", err=True)
-            typer.secho(f"==> roles: {', '.join(roles)}", err=True)
+            emit(
+                [
+                    f"authenticates as {user} on project {project}",
+                    f"roles: {', '.join(roles)}",
+                ],
+                prefix="==> ",
+                err=True,
+            )
         text = render_template(auth_url, cred_id, cred_secret, name, package)
     except ClusterError as exception:
-        typer.secho(f"cluster-head-yaml failed: {exception}", fg=typer.colors.RED, err=True)
+        fail("cluster-head-yaml", exception)
         raise typer.Exit(1) from exception
 
     if output:
         output.write_text(text)
         output.chmod(0o600)
-        typer.secho(
-            f"==> wrote {output} (mode 0600). It holds a credential: do not commit it.",
-            fg=typer.colors.YELLOW,
-            err=True,
-        )
+        note(f"wrote {output} (mode 0600). It holds a credential: do not commit it.")
     else:
         typer.echo(text, nl=False)

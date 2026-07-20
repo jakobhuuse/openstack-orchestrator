@@ -1,19 +1,16 @@
-"""What each flavor would actually leave for jobs."""
+"""The flavors this credential can see."""
 
 from openstack_orchestrator.utils.errors import ClusterError
-from openstack_orchestrator.utils.slurm import FLAVOR_MEM_EST_FRAC, memory_plan
 
 
 def flavor_rows(conn):
-    """(name, vcpus, ram, disk, schedulable) per flavor, smallest memory first.
+    """(name, vcpus, ram, disk) per flavor, smallest memory first.
 
-    Schedulable memory is estimated rather than measured: no node exists yet to
-    ask. `cluster up` measures a booted one and configures from that instead.
+    Reported as the API gives them. What a job can actually request is lower,
+    but by an amount only a booted node can settle, so `cluster up` measures one
+    rather than anything here guessing.
     """
-    rows = []
-    for f in conn.compute.flavors():
-        _, _, schedulable = memory_plan(int(f.ram * FLAVOR_MEM_EST_FRAC))
-        rows.append((f.name, f.vcpus, f.ram, f.disk, schedulable))
+    rows = [(f.name, f.vcpus, f.ram, f.disk) for f in conn.compute.flavors()]
     if not rows:
         raise ClusterError("no flavors visible to this credential")
     rows.sort(key=lambda r: (r[2], r[1]))

@@ -1,53 +1,14 @@
-"""slurm.conf, /etc/hosts and the scontrol calls that go with them."""
+"""Talking to a running SLURM: /etc/hosts, scontrol and squeue."""
 
 import re
 import subprocess
-import textwrap
 from pathlib import Path
 
-from openstack_orchestrator.utils.config import CGROUP_CONF, SLURM_CONF
-from openstack_orchestrator.utils.console import run, warn
+from openstack_orchestrator.utils.config import SLURM_CONF
+from openstack_orchestrator.utils.console import note, run, warn
 
 HOSTS_BEGIN = "# BEGIN cluster-managed"
 HOSTS_END = "# END cluster-managed"
-
-# RealMemory must not exceed what the node reports or slurmctld rejects it with
-# "Low RealMemory ... INVAL". We measure a real booted node rather than trusting
-# the flavor's nominal RAM (a 4096 MB flavor reports ~3916), then hold back a
-# little so a node with a slightly different kernel still fits.
-MEM_MARGIN_FRAC = 0.01
-MEM_MARGIN_MIN_MB = 64
-
-# MemSpecLimit is subtracted from RealMemory when scheduling, reserving memory
-# the kernel, sshd, slurmd and the NFS client can always have. This is not
-# optional slack. Jobs here have been observed using 100% of their allocation,
-# so without a reservation Slurm would pack a node to its last megabyte of
-# really-used memory and the next kernel allocation would kill something that
-# matters. Override per-cluster with --mem-spec-limit if 10% is wrong for you.
-MEM_RESERVE_FRAC = 0.10
-MEM_RESERVE_MIN_MB = 2048
-
-# A flavor's nominal RAM is not what the node reports. Measured ratios were
-# 3916/4096 = 0.956 and 50189/51200 = 0.980, so the loss is mostly fixed
-# overhead rather than a clean fraction. 0.95 under-states both, which is the
-# safe direction to be wrong in. Only used when there is no booted node to
-# measure, i.e. by `cluster flavors`.
-FLAVOR_MEM_EST_FRAC = 0.95
-
-
-def memory_plan(node_mb, reserve_override=None):
-    """Turn a node's total memory into (RealMemory, MemSpecLimit, schedulable).
-
-    Single source of truth so `cluster flavors` estimates exactly what
-    `cluster up` will configure, rather than approximating it separately.
-    """
-    real = node_mb - max(MEM_MARGIN_MIN_MB, int(node_mb * MEM_MARGIN_FRAC))
-    reserve = (
-        int(reserve_override)
-        if reserve_override
-        else max(MEM_RESERVE_MIN_MB, int(real * MEM_RESERVE_FRAC))
-    )
-    return real, reserve, max(0, real - reserve)
 
 
 def write_hosts_block(entries):
@@ -66,76 +27,14 @@ def write_hosts_block(entries):
     Path("/etc/hosts").write_text(text)
 
 
-def node_spec_for(cluster_name, indices):
-    """A slurm.conf NodeName range covering exactly the indices that exist.
-
-    Derived from what is actually there, so a gap (a node deleted by hand)
-    never makes slurm.conf claim a node that is gone.
-    """
-    idx = sorted(indices)
-    if idx == list(range(1, len(idx) + 1)):
-        if len(idx) > 1:
-            return f"{cluster_name}-compute-[1-{len(idx)}]"
-        return f"{cluster_name}-compute-1"
-    return f"{cluster_name}-compute-[{','.join(str(i) for i in idx)}]"
-
-
-def write_slurm_conf(facts, cluster_name, node_spec, cpus, real_memory, mem_spec_limit):
-    node_line = (
-        f"NodeName={node_spec} CPUs={cpus} RealMemory={real_memory} "
-        f"MemSpecLimit={mem_spec_limit} State=UNKNOWN"
-    )
-    SLURM_CONF.parent.mkdir(parents=True, exist_ok=True)
-    SLURM_CONF.write_text(
-        textwrap.dedent(f"""\
-        ClusterName={cluster_name}
-        SlurmctldHost={facts["name"]}
-        # enable_configless lets slurmd fetch this file from the controller, so
-        # this is the only copy in the cluster and changes need no fan-out.
-        SlurmctldParameters=enable_configless
-        AuthType=auth/munge
-        SlurmUser=slurm
-        SlurmctldPort=6817
-        SlurmdPort=6818
-        # Non-default (0 would keep a node DOWN until an admin resumes it by
-        # hand). Nodes here are cattle: `cluster up` and `cluster rebuild`
-        # replace them freely, and a replacement comes back under the same name,
-        # so requiring a manual resume after every rebuild would be busywork.
-        # 2 rather than 1 because a node is set DOWN for reasons other than
-        # being unresponsive, and those clear on rebuild too. This still does
-        # not let a misconfigured node in: returning to service requires
-        # registering with a *valid* configuration, so one reporting less
-        # memory than RealMemory claims stays INVAL either way.
-        ReturnToService=2
-        StateSaveLocation=/var/spool/slurmctld
-        SlurmdSpoolDir=/var/spool/slurmd
-        SlurmctldPidFile=/run/slurmctld.pid
-        SlurmdPidFile=/run/slurmd.pid
-        SchedulerType=sched/backfill
-        SelectType=select/cons_tres
-        SelectTypeParameters=CR_CPU_Memory
-        ProctrackType=proctrack/cgroup
-        TaskPlugin=task/cgroup
-        SlurmctldTimeout=120
-        SlurmdTimeout=300
-        SlurmctldLogFile=/var/log/slurm/slurmctld.log
-        SlurmdLogFile=/var/log/slurm/slurmd.log
-        {node_line}
-        PartitionName=compute Nodes=ALL Default=YES MaxTime=INFINITE State=UP
-        """)
-    )
-    CGROUP_CONF.write_text(
-        textwrap.dedent("""\
-        CgroupPlugin=cgroup/v2
-        ConstrainCores=yes
-        ConstrainRAMSpace=yes
-        """)
-    )
-
-
 def restart_slurmctld():
     """Restart, not reconfigure: node addresses are only resolved at daemon start."""
     subprocess.run(["systemctl", "restart", "slurmctld"], check=True)
+
+
+def stop_slurmctld():
+    """Stop the controller, tolerating it not running."""
+    subprocess.run(["systemctl", "stop", "slurmctld"], check=False)
 
 
 def show_sinfo():
@@ -146,8 +45,10 @@ def show_sinfo():
     cluster has not been built yet.
     """
     if not SLURM_CONF.exists():
-        print("SLURM is not configured yet: no compute nodes have been wired up.")
-        print("Run `sudo cluster up --nodes N --flavor FLAVOR`.")
+        note(
+            "SLURM is not configured yet: no compute nodes have been wired up.",
+            "Run `sudo cluster up --nodes N --flavor FLAVOR`.",
+        )
         return
     subprocess.run(["sinfo"], check=False)
 

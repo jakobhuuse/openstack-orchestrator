@@ -46,19 +46,19 @@ def read_cloud(cloud):
         region = config.get_one(cloud=cloud)
     except Exception as e:  # noqa: BLE001 - any config problem reads the same to the user
         raise ClusterError(
-            f"could not read cloud {cloud!r} from clouds.yaml: {e}\n"
-            f"Clouds found: {', '.join(sorted(names)) or 'none'}\n"
-            f"Download clouds.yaml from Horizon under Identity -> Application Credentials."
+            f"could not read cloud {cloud!r} from clouds.yaml: {e}",
+            f"Clouds found: {', '.join(sorted(names)) or 'none'}",
+            "Download clouds.yaml from Horizon under Identity -> Application Credentials.",
         ) from e
 
     auth = region.config.get("auth") or {}
     missing = [k for k in (AUTH_URL, CRED_ID, CRED_SECRET) if not auth.get(k)]
     if missing:
         raise ClusterError(
-            f"cloud {cloud!r} has no application credential (missing: {', '.join(missing)}).\n"
-            f"Its auth_type is {region.config.get('auth_type')!r}. This needs a clouds.yaml "
-            f"for an application credential, created in Horizon under "
-            f"Identity -> Application Credentials with the 'member' role."
+            f"cloud {cloud!r} has no application credential (missing: {', '.join(missing)}).",
+            f"Its auth_type is {region.config.get('auth_type')!r}.",
+            "This needs a clouds.yaml for an application credential, created in Horizon "
+            "under Identity -> Application Credentials with the 'member' role.",
         )
     return auth[AUTH_URL], auth[CRED_ID], auth[CRED_SECRET]
 
@@ -84,18 +84,18 @@ def verify(auth_url, cred_id, cred_secret):
         access = auth.get_access(ks_session.Session(auth=auth))
     except Exception as e:  # noqa: BLE001
         raise ClusterError(
-            f"the credential did not authenticate against {auth_url}: {e}\n"
-            f"Re-run with --no-verify to generate anyway."
+            f"the credential did not authenticate against {auth_url}: {e}",
+            "Re-run with --no-verify to generate anyway.",
         ) from e
 
     roles = {r.lower() for r in (access.role_names or [])}
     if not roles & WRITE_ROLES:
         raise ClusterError(
             f"this credential has no role that can create servers or volumes "
-            f"(needs one of: {', '.join(sorted(WRITE_ROLES))}).\n"
-            f"A head built with it would boot fine and then fail at the first "
-            f"`cluster volume create`.\n"
-            f"Re-create it in Horizon with the 'member' role."
+            f"(needs one of: {', '.join(sorted(WRITE_ROLES))}).",
+            "A head built with it would boot fine and then fail at the first "
+            "`cluster volume create`.",
+            "Re-create it in Horizon with the 'member' role.",
         )
     return (
         access.username or access.user_id,

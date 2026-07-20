@@ -1,21 +1,54 @@
-"""Progress output and subprocess helpers.
+"""Everything the tool says, and the subprocess helper.
 
-Progress goes to stdout as it happens rather than being returned at the end:
-building a cluster takes about fifteen minutes, and silence for that long is
-indistinguishable from a hang. Failures are raised as ClusterError instead, so
-that how an error looks stays a decision for the cli.py layer.
+Output goes through typer rather than print.
+Progress is emitted as it happens rather than returned at the end.
 """
 
 import subprocess
-import sys
+
+import typer
+
+# Continuation lines sit under the first, so a follow-up sentence reads as part
+# of the same message rather than a second one.
+INDENT = "  "
 
 
-def info(msg):
-    print(f"==> {msg}", flush=True)
+def emit(lines, *, prefix="", fg=None, err=False):
+    first, *rest = lines or ("",)
+    typer.secho(f"{prefix}{first}", fg=fg, err=err)
+    for line in rest:
+        typer.secho(f"{INDENT}{line}", fg=fg, err=err)
 
 
-def warn(msg):
-    print(f"cluster: warning: {msg}", file=sys.stderr, flush=True)
+def info(*lines):
+    """Progress, on stdout."""
+    emit(lines, prefix="==> ")
+
+
+def note(*lines):
+    """Something worth reading but not a problem."""
+    emit(lines, fg=typer.colors.YELLOW)
+
+
+def ok(*lines):
+    """The operation finished."""
+    emit(lines, fg=typer.colors.GREEN)
+
+
+def warn(*lines):
+    """Something went wrong that did not stop the operation."""
+    emit(lines, prefix="warning: ", fg=typer.colors.YELLOW, err=True)
+
+
+def error(*lines):
+    """Something went wrong that did."""
+    emit(lines, fg=typer.colors.RED, err=True)
+
+
+def fail(action, exception):
+    """Render a ClusterError under a heading naming what was being attempted."""
+    first, *rest = exception.lines or ("",)
+    error(f"{action} failed: {first}", *rest)
 
 
 def run(cmd, **kw):

@@ -59,12 +59,7 @@ def cluster_name(env):
 
 
 def rewrite_env_line(text, key, value):
-    """Replace `key=...` in cluster.env's text, appending it if absent.
-
-    Only the one line changes. Everything else, comments included, is preserved
-    verbatim, because this file is hand-edited and the rest of it is the
-    operator's.
-    """
+    """Replace `key=...` in cluster.env's text, appending it if absent."""
     out, replaced = [], False
     for line in text.splitlines():
         stripped = line.strip()
@@ -81,12 +76,7 @@ def rewrite_env_line(text, key, value):
 
 
 def set_env_value(key, value):
-    """Update one key in cluster.env, atomically.
-
-    Written to a temporary file in the same directory and renamed over the
-    original, so an interrupted write cannot leave the head holding a truncated
-    file. That file is the only copy of the application credential.
-    """
+    """Update one key in cluster.env, atomically."""
     try:
         text = ENV_FILE.read_text()
     except OSError as e:

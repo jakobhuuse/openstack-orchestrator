@@ -6,13 +6,9 @@ from pathlib import Path
 from openstack_orchestrator.utils.cloud import api_retry
 from openstack_orchestrator.utils.console import info, run
 from openstack_orchestrator.utils.errors import ClusterError
-from openstack_orchestrator.utils.storage import (
-    block_devices,
-    compute_node_ips,
-    data_device,
-    refresh_data_mounts,
-    setup_data,
-)
+from openstack_orchestrator.utils.storage import data_device
+
+from .data import block_devices, compute_node_ips, refresh_data_mounts, setup_data
 
 DEVICE_APPEAR_SECONDS = 180
 DETACH_SECONDS = 300
@@ -59,7 +55,7 @@ def attached_here(vol, facts):
     return [a for a in (vol.attachments or []) if a.get("server_id") == facts["id"]]
 
 
-def attach_volume(conn, facts, cluster_name, name, force_format):
+def attach_volume(conn, facts, cluster_name, name, force_format, nfsd_threads):
     """Attach `name` and make it /data, or re-run the setup if already attached."""
     vol = find_volume(conn, name)
 
@@ -84,22 +80,22 @@ def attach_volume(conn, facts, cluster_name, name, force_format):
         current = data_device()
         if current:
             raise ClusterError(
-                f"/data is already mounted from {current}, so {name!r} cannot become /data.\n"
-                f"There is only one shared /data. To grow it, extend the volume you have:\n"
-                f"  openstack volume set --size <bigger> <name>\n"
-                f"  sudo xfs_growfs /data\n"
-                f"To replace it, unmount and detach the current volume first."
+                f"/data is already mounted from {current}, so {name!r} cannot become /data.",
+                "There is only one shared /data. To grow it, extend the volume you have:",
+                "  openstack volume set --size <bigger> <name>",
+                "  sudo xfs_growfs /data",
+                "To replace it, unmount and detach the current volume first.",
             )
         dev = _attach_and_await_device(conn, facts, vol, name)
 
-    setup_data(dev, force_format, compute_node_ips(conn, facts, cluster_name))
+    setup_data(dev, force_format, compute_node_ips(conn, facts, cluster_name), nfsd_threads)
     refresh_data_mounts(conn, facts, cluster_name)
 
 
 def _attach_and_await_device(conn, facts, vol, name):
     """Attach, then watch for the block device that appears as a result.
 
-    Watching beats assuming /dev/vdb: the guest names devices in attach order,
+    Watching beats assuming /dev/vdb. The guest names devices in attach order,
     so a second volume lands on vdc and a hardcoded path misses it.
     """
     before = block_devices()
@@ -141,9 +137,9 @@ def detach_volume(conn, facts, cluster_name, name):
         if r.returncode != 0:
             holders = run(["lsof", "+D", "/data"]).stdout.strip()
             raise ClusterError(
-                f"umount /data failed: {r.stderr.strip()}\n"
-                f"Something is still using it. A lazy unmount would hide that rather "
-                f"than fix it:\n{holders[:600] or '(lsof reported nothing)'}"
+                f"umount /data failed: {r.stderr.strip()}",
+                "Something is still using it. A lazy unmount would hide that rather than fix it:",
+                holders[:600] or "(lsof reported nothing)",
             )
 
     # Drop the fstab entry, or the next boot blocks trying to mount a volume
