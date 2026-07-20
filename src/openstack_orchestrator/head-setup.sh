@@ -26,7 +26,7 @@ $APT update
 $APT install munge slurmctld slurm-client nfs-kernel-server xfsprogs chrony \
   tmux curl jq openjdk-21-jre-headless python3-openstackclient python3-openstacksdk
 ( add-apt-repository -y ppa:apptainer/ppa && $APT update && $APT install apptainer ) \
-  || echo "WARNING: apptainer install failed; see deploy/README.md" >&2
+  || echo "WARNING: apptainer install failed; see the openstack-orchestrator README" >&2
 rm -f /usr/sbin/policy-rc.d
 
 # --- OpenStack credential. This is the one secret that has to be supplied by
@@ -159,6 +159,7 @@ Build the cluster from here, checking each step as you go:
   sudo cluster up --nodes 8 --flavor m1.large
   sudo cluster status
 
-See deploy/README.md for the full command reference. `cluster --help` works too.
+See the openstack-orchestrator README for the full command reference.
+`cluster --help` works too.
 
 NEXT
