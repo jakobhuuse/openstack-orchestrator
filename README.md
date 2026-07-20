@@ -1,25 +1,40 @@
-# Deploying on OpenStack (self-managed SLURM cluster)
+# openstack-orchestrator
 
-Runbook for running this pipeline on a private OpenStack tenant with **instance/volume-only** access (no Magnum/Heat/Manila), no GPU, sharing one **Cinder volume**.
+Stand up and manage a self-managed SLURM cluster on a private OpenStack tenant with **instance/volume-only** access (no Magnum, Heat or Manila), sharing one **Cinder volume** over NFS.
 
 You create **one head node** in the Horizon dashboard. It builds everything else itself through the OpenStack API: the data volume, the compute nodes, the SLURM config and the NFS export.
 
-It stands up a small SLURM cluster: one **head** node (slurmctld, Nextflow driver, NFS server exporting the volume) and N **compute** nodes (slurmd, Apptainer), all sharing `/data` over NFS. Runs with `-profile slurm` from [../nextflow.config](../nextflow.config).
+The result is one **head** node (slurmctld, NFS server exporting the volume, and wherever you drive your workload from) and N **compute** nodes (slurmd, Apptainer), all sharing `/data` over NFS. It is built for container-based batch workloads, and the shared directories it creates are laid out for a Nextflow driver running on the head, but nothing in the tool is specific to any one pipeline.
 
 `/data` holds:
 
-- `<experiment>/`: one folder per experiment (e.g. `2025-W51/`), holding its own `input/` (raw images + `platemap.csv`), `results/`, and `.nextflow/` cache. You launch `nextflow run` from in here.
-- `work/`: Nextflow's shared working directory
+- `<experiment>/`: one folder per run of your workload, holding its own inputs, results and cache. You launch from in here.
+- `work/`: shared scratch and working directory
 - `apptainer-cache/`: shared container images
-- `.nextflow/`: `NXF_HOME`, the pulled pipeline copy + framework cache.
+- `.nextflow/`: `NXF_HOME`, for a Nextflow driver on the head.
 
-## Files here
+## Installation
 
-| Path                | Purpose                                                             |
-| ------------------- | ------------------------------------------------------------------- |
-| `head.yaml.example` | Launch template. Copy to `head.yaml` (git-ignored) and fill it in.  |
-| `head-setup.sh`     | Idempotent head bootstrap. Fetched and run by the head.             |
-| `cluster.py`        | Cluster management. Installed on the head as the `cluster` command. |
+The `cluster` command is a published package. On the head node it is installed for you by the launch template, so you normally never run this by hand:
+
+```bash
+uv tool install openstack-orchestrator
+```
+
+For development, clone the repo and work from the checkout:
+
+```bash
+uv sync
+uv run cluster --help
+```
+
+## Repository layout
+
+| Path                                          | Purpose                                                        |
+| --------------------------------------------- | -------------------------------------------------------------- |
+| `head.yaml.example`                           | Launch template. Copy to `head.yaml` (git-ignored) and fill in. |
+| `src/openstack_orchestrator/cluster.py`       | The `cluster` command. Everything that talks to the API.       |
+| `src/openstack_orchestrator/head-setup.sh`    | Idempotent head bootstrap, run as `cluster-head-setup`.        |
 
 **Secrets never go in a tracked file.** Your application credential goes only in `head.yaml`, which is git-ignored. `head.yaml.example` is tracked and must stay free of real values.
 
@@ -55,7 +70,6 @@ _Identity → Application Credentials → Create_:
 Make your own copy and fill it in. Edit the copy, never the tracked `.example`:
 
 ```bash
-cd deploy
 cp head.yaml.example head.yaml     # head.yaml is git-ignored
 ```
 
@@ -65,7 +79,7 @@ _Compute → Instances → Launch Instance_, then one row per tab of the wizard:
 |---|---|
 | Details | Name: anything, e.g. `cp-head`. The head discovers its own name. |
 | Source | Ubuntu 26.04, and **Create New Volume: No** |
-| Flavor | Anything modest. The head runs the Nextflow driver and NFS, not jobs. |
+| Flavor | Anything modest. The head runs the NFS server and the controller, not jobs. |
 | Networks | Your tenant network |
 | Security Groups | `cp-cluster` |
 | Key Pair | Yours |
@@ -101,16 +115,16 @@ Attach the volume before `cluster up`, so `/data` is exported by the time comput
 
 Installed on the head as `/usr/local/bin/cluster`. Every command reads its credential from `/etc/cluster/cluster.env`, written from your `head.yaml` at launch.
 
-| Command                 | Needs sudo | What it does                                                   |
-| ----------------------- | ---------- | -------------------------------------------------------------- |
-| `cluster flavors`       | no         | Flavors and the memory each leaves for jobs                    |
-| `cluster volume list`   | no         | Volumes in the project, and which are attachable               |
-| `cluster volume create` | **yes**    | Create a new Cinder volume                                     |
-| `cluster volume attach` | **yes**    | Attach a volume, set it up as `/data`, export it               |
-| `cluster up`            | **yes**    | Create or scale compute nodes, then wire up SLURM              |
-| `cluster status`        | **yes**    | Instances plus `sinfo`                                         |
-| `cluster down`          | **yes**    | Delete this cluster's compute nodes                            |
-| `cluster facts`         | no         | Print discovered facts as shell vars (used by `head-setup.sh`) |
+| Command                 | Needs sudo | What it does                                                        |
+| ----------------------- | ---------- | ------------------------------------------------------------------- |
+| `cluster flavors`       | no         | Flavors and the memory each leaves for jobs                         |
+| `cluster volume list`   | no         | Volumes in the project, and which are attachable                    |
+| `cluster volume create` | **yes**    | Create a new Cinder volume                                          |
+| `cluster volume attach` | **yes**    | Attach a volume, set it up as `/data`, export it                    |
+| `cluster up`            | **yes**    | Create or scale compute nodes, then wire up SLURM                   |
+| `cluster status`        | **yes**    | Instances plus `sinfo`                                              |
+| `cluster down`          | **yes**    | Delete this cluster's compute nodes                                 |
+| `cluster facts`         | no         | Print discovered facts as shell vars (used by `cluster-head-setup`) |
 
 `sudo` is needed by anything that reads `CLUSTER_NAME` from `cluster.env`, which is root-only because it holds the application credential, plus anything that writes system state. `flavors` and `volume list` only talk to the API, so they run as `ubuntu`.
 
@@ -195,11 +209,11 @@ The consequence is that the export is exactly as current as the last `cluster up
 
 It also sizes the nfsd thread pool, in `/etc/nfs.conf.d/threads.conf`. The stock 8 threads is the usual reason `/data` feels slow once the whole cluster is on it, since every node's traffic queues behind those 8. If it warns that nfsd is running a different number than configured, `rpc.nfsd` was already up and only reads its config at startup: `sudo systemctl restart nfs-kernel-server` applies it. Compute nodes mount `hard`, so they block and retry across the restart rather than erroring.
 
-**The export is `async`,** meaning `nfsd` acknowledges a write once it is in the head's page cache rather than once it is on the volume. This is a large speedup for the work directory's constant small creates, renames and unlinks, and it is safe because nothing irreplaceable is written through the export. Export options only govern how `nfsd` answers its clients, and your input images never reach `nfsd`: they are rsynced to the head and written to local XFS, and Nextflow publishes results from the driver, which also runs on the head. Everything a compute node writes over NFS is scratch (`work/`, `tmp/`, `apptainer-cache/`) and re-derivable by re-running.
+**The export is `async`,** meaning `nfsd` acknowledges a write once it is in the head's page cache rather than once it is on the volume. This is a large speedup for the work directory's constant small creates, renames and unlinks, and it is safe as long as nothing irreplaceable is written through the export. Export options only govern how `nfsd` answers its clients, so inputs you rsync to the head and results a driver on the head writes never reach `nfsd` at all: they go straight to local XFS. Everything a compute node writes over NFS is scratch (`work/`, `tmp/`, `apptainer-cache/`) and re-derivable by re-running.
 
-The tradeoff is that a head crash can lose already-acknowledged writes without the client being told. **After a head crash, re-run from scratch rather than with `-resume`**, since a resumed run can reuse a work-directory file that was silently truncated.
+The tradeoff is that a head crash can lose already-acknowledged writes without the client being told. **After a head crash, re-run from scratch rather than resuming**, since a resumed run can reuse a work-directory file that was silently truncated.
 
-**Tuning the thread pool.** `NFSD_THREADS` in `cluster.py` is a starting point sized for the number of clients, not a derived answer. Threads are cheap to over-provision, since idle ones are sleeping kernel threads blocked on I/O rather than burning CPU, so they do not meaningfully compete with `slurmctld` or the Nextflow driver. Under-provisioning just makes requests queue. Check it under real load:
+**Tuning the thread pool.** `NFSD_THREADS` in `cluster.py` is a starting point sized for the number of clients, not a derived answer. Threads are cheap to over-provision, since idle ones are sleeping kernel threads blocked on I/O rather than burning CPU, so they do not meaningfully compete with `slurmctld` or a driver process. Under-provisioning just makes requests queue. Check it under real load:
 
 ```bash
 cat /proc/fs/nfsd/pool_stats   # pool packets-arrived sockets-enqueued threads-woken threads-timedout
@@ -244,8 +258,8 @@ No arguments. Prints the head's own placement, the compute nodes with status/IP/
 ### `cluster down`
 
 | Argument | Required | Default | Meaning                      |
-| -------- | -------- | ------- | ---------------------------- |
-| `--yes`  | no       | off     | Skip the confirmation prompt |
+| -------- | ------- | ------- | ---------------------------- |
+| `--yes`  | no      | off     | Skip the confirmation prompt |
 
 Deletes only instances tagged `cluster=<CLUSTER_NAME>` **and** `role=compute`, so it can never touch the head or anything it did not create. Lists what it is about to delete and asks you to type the cluster name. `--yes` skips the prompt for scripts.
 
@@ -272,49 +286,28 @@ sudo vim /etc/slurm/slurm.conf
 sudo scontrol reconfigure
 ```
 
-## Prepare an experiment folder
+## Running a workload
 
-No clone needed: Nextflow pulls the pipeline straight from GitHub (`jakobhuuse/cell-paint-pipeline`) and resolves its bundled `conf/` from inside the pulled copy. Each experiment gets its own folder under `/data`, with raw images staged in an `input/` subfolder:
+The cluster is a plain SLURM cluster with Apptainer on every node and a shared `/data`, so anything that submits to SLURM works. Give each run its own folder under `/data` and launch from inside it, not from the home directory:
 
 ```text
 /data/<experiment>/
-    input/
-        <batch-date>/<plate-id>/<TimePoint_x>/*.tif
-        platemap.csv
+    input/                          # staged with rsync from your machine
     results/                        # created by the run
-    .nextflow/                      # per-experiment cache + session state, enables -resume
 ```
 
-Launch from inside the experiment folder, not the home directory.
+Stage inputs with `rsync -av ./mydata/ ubuntu@<head-ip>:/data/<experiment>/input/`, and run under **tmux** so the driver survives SSH disconnects.
 
-## Run the pipeline
-
-Stage raw images + `platemap.csv` into the experiment's `input/`, e.g. `rsync -av ./mydata/ ubuntu@<head-ip>:/data/2025-W51/input/`.
-
-Run under **tmux** so the driver survives SSH disconnects:
-
-```bash
-tmux new -s <experiment>
-cd /data/<experiment>
-
-# DeepProfiler branch
-nextflow run jakobhuuse/cell-paint-pipeline -profile slurm \
-  --input_dir input
-
-# CellProfiler branch
-nextflow run jakobhuuse/cell-paint-pipeline -profile slurm \
-  --pipeline cellprofiler --input_dir input
-```
-
-`workDir` is the shared `/data/work` with `cache = 'lenient'`, so `nextflow run ... -resume` from the same experiment folder cheaply re-uses completed tasks.
+For a worked example of a Nextflow pipeline built to run on a cluster like this, see [cell-paint-pipeline](https://github.com/jakobhuuse/cell-paint-pipeline), which ships a `slurm` profile targeting exactly this layout. The head's `/etc/profile.d/cluster-tmp.sh` already points `NXF_HOME`, `TMPDIR` and the Apptainer cache at `/data`, and a shared `work/` on `/data` is what lets `nextflow run ... -resume` re-use completed tasks.
 
 ## Troubleshooting
 
 ### The head
 
-- **No `cluster` command after boot**: the bootstrap never finished. `cloud-init status --long`, then `sudo tail -50 /var/log/cloud-init-output.log`. Most likely it could not fetch `CLUSTER_REPO`/`CLUSTER_REF`, or `head-setup.sh` refused because a `CHANGEME` placeholder was still in place, which means the `.example` got pasted instead of your filled-in `head.yaml`.
+- **No `cluster` command after boot**: the bootstrap never finished. `cloud-init status --long`, then `sudo tail -50 /var/log/cloud-init-output.log`. Most likely it could not install `CLUSTER_PACKAGE`, or `cluster-head-setup` refused because a `CHANGEME` placeholder was still in place, which means the `.example` got pasted instead of your filled-in `head.yaml`.
 - **`cluster` exists but every command fails with 403 / "could not connect"**: the credential is wrong or expired. Note the head boots **fine** with a `reader` credential, because setup only reads. You find out at the first `volume create` or `up`. It needs the `member` role.
-- **Re-running the head setup**: `sudo /opt/cluster/head-setup.sh` is idempotent and is how you recover a head that came up wrong. It will not regenerate the munge key or SSH key if they exist, so it will not orphan running compute nodes.
+- **Re-running the head setup**: `sudo cluster-head-setup` is idempotent and is how you recover a head that came up wrong. It will not regenerate the munge key or SSH key if they exist, so it will not orphan running compute nodes.
+- **Upgrading the orchestrator on a live head**: `sudo uv tool upgrade openstack-orchestrator`, then `sudo cluster-head-setup` to re-apply anything that changed. Compute nodes are unaffected until the next `cluster up`.
 
 ### Storage
 
@@ -334,3 +327,7 @@ nextflow run jakobhuuse/cell-paint-pipeline -profile slurm \
 ### Containers
 
 - **`apptainer` not found after boot**: it is installed best-effort, and the PPA may lag a fresh Ubuntu release. Install the `.deb` from <https://github.com/apptainer/apptainer/releases>.
+
+## License
+
+Licensed under the [BSD 3-Clause License](LICENSE). Copyright (c) 2026 Jakob Huuse, SINTEF Industri.

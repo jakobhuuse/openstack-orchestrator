@@ -1,0 +1,42 @@
+[build-system]
+requires = ["uv_build>=0.10,<0.11"]
+build-backend = "uv_build"
+
+[project]
+name = "openstack-orchestrator"
+version = "1.0.0"
+description = "Build and manage a self-managed SLURM cluster on an OpenStack tenant with instance/volume-only access"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "BSD-3-Clause"
+license-files = ["LICENSE"]
+authors = [{ name = "Jakob Huuse", email = "jakob.huuse@gmail.com" }]
+keywords = ["openstack", "slurm", "hpc", "cluster", "nfs"]
+classifiers = [
+    "Environment :: Console",
+    "Intended Audience :: System Administrators",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Topic :: System :: Clustering",
+    "Topic :: System :: Systems Administration",
+]
+dependencies = ["openstacksdk>=3.0", "typer>=0.15"]
+
+[project.urls]
+Homepage = "https://gitlab.sintef.no/jakob.huuse/openstack-orchestrator"
+Issues = "https://gitlab.sintef.no/jakob.huuse/openstack-orchestrator/-/issues"
+
+[project.scripts]
+# `cluster up` reads better than `cluster.py up`, and these two names are the
+# whole interface the head node ever sees.
+cluster = "openstack_orchestrator.cluster:main"
+cluster-head-setup = "openstack_orchestrator.head_setup:main"
+
+[tool.uv.build-backend]
+module-name = "openstack_orchestrator"
+# head-setup.sh ships inside the package so `cluster-head-setup` can find it
+# after a plain install, with no repo checkout on the head.
+source-include = ["src/openstack_orchestrator/head-setup.sh"]
+
+[dependency-groups]
+dev = ["ruff>=0.9"]

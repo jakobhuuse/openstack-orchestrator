@@ -38,10 +38,9 @@ write_files:
       # `cluster down` can only ever delete this cluster's own nodes.
       CLUSTER_NAME=cp
 
-      # Where the head fetches head-setup.sh and the `cluster` tool from.
-      # Pin CLUSTER_REF to a tag if needed/wanted.
-      CLUSTER_REPO=https://github.com/jakobhuuse/cell-paint-pipeline
-      CLUSTER_REF=main
+      # The published package providing the `cluster` command. Pin the version
+      # to keep a rebuilt head identical to the one it replaces.
+      CLUSTER_PACKAGE=openstack-orchestrator==1.0.0
 
       # =================================================================
 
@@ -50,9 +49,9 @@ write_files:
     owner: root:root
     content: |
       #!/bin/bash
-      # Fetch the deploy scripts, then hand over to head-setup.sh. Kept minimal
-      # on purpose: everything it pulls down is a reviewable file in the repo
-      # rather than YAML-embedded here.
+      # Install the orchestrator, then hand over to its head setup. Kept minimal
+      # on purpose: everything it does beyond this point lives in a released,
+      # reviewable package rather than in YAML embedded here.
       #
       # No `set -x`: cluster.env holds the credential and cloud-init's output log
       # is world-readable.
@@ -64,21 +63,24 @@ write_files:
       export DEBIAN_FRONTEND=noninteractive
       APT='apt-get -o DPkg::Lock::Timeout=300 -y'
       $APT update
-      $APT install curl ca-certificates tar
+      $APT install curl ca-certificates
 
-      tmp=$(mktemp -d)
-      trap 'rm -rf "$tmp"' EXIT
-      curl -fsSL "${CLUSTER_REPO}/archive/${CLUSTER_REF}.tar.gz" -o "$tmp/src.tgz"
-      tar xzf "$tmp/src.tgz" -C "$tmp"
+      # uv, rather than pip: it brings its own Python, so the head does not need
+      # a system interpreter new enough for the package, and `uv tool install`
+      # puts the entry points in their own environment instead of fighting the
+      # distro's externally-managed one.
+      export UV_INSTALL_DIR=/usr/local/bin
+      export UV_UNMANAGED_INSTALL=1
+      curl -fsSL https://astral.sh/uv/install.sh | sh
 
-      install -d -m 0755 /opt/cluster
-      cp -r "$tmp"/*/deploy/. /opt/cluster/
-      # Symlinked without the extension: it is a source file in the repo, but a
-      # command on the head, and `cluster up` reads better than `cluster.py up`.
-      chmod +x /opt/cluster/cluster.py /opt/cluster/head-setup.sh
-      ln -sf /opt/cluster/cluster.py /usr/local/bin/cluster
+      # Installed system-wide so `cluster` resolves for root, for ubuntu, and
+      # under sudo, which strips a per-user PATH.
+      export UV_TOOL_DIR=/opt/uv/tools
+      export UV_TOOL_BIN_DIR=/usr/local/bin
+      export UV_PYTHON_INSTALL_DIR=/opt/uv/python
+      uv tool install --python 3.12 "${CLUSTER_PACKAGE}"
 
-      exec bash /opt/cluster/head-setup.sh
+      exec cluster-head-setup
 
 runcmd:
   - bash /usr/local/sbin/cluster-bootstrap.sh

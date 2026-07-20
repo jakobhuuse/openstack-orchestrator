@@ -1,5 +1,4 @@
-#!/usr/bin/env python3
-"""Build and manage the Cell Painting SLURM cluster from the head node.
+"""Build and manage a SLURM cluster on OpenStack from the head node.
 
 The head node is the only thing created by hand. Everything else is created
 here through the OpenStack API. The head discovers its own image, network,
@@ -13,7 +12,6 @@ about the cluster's shape has to be configured twice.
   cluster down      delete this cluster's compute nodes
 """
 
-import argparse
 import base64
 import json
 import os
@@ -24,8 +22,10 @@ import textwrap
 import time
 import urllib.request
 from pathlib import Path
+from typing import Annotated, Optional
 
 import openstack
+import typer
 
 ENV_FILE = Path("/etc/cluster/cluster.env")
 HEAD_KEY = Path("/etc/cluster/id_ed25519")
@@ -107,6 +107,42 @@ def info(msg):
 
 def warn(msg):
     print(f"cluster: warning: {msg}", file=sys.stderr, flush=True)
+
+
+# Only the prose, not the command list from __doc__: Typer renders its own
+# Commands: section below this, and Click reflows anything it is given here.
+APP_HELP = """Build and manage a SLURM cluster on OpenStack from the head node.
+
+The head node is the only thing created by hand. Everything else is created here
+through the OpenStack API. The head discovers its own image, network, subnet and
+security groups and reuses them for every compute node, so nothing about the
+cluster's shape has to be configured twice."""
+
+app = typer.Typer(
+    name="cluster",
+    help=APP_HELP,
+    no_args_is_help=True,
+    add_completion=False,
+    rich_markup_mode=None,
+    # A rich traceback would hide the one-line explanations main() attaches to
+    # an API failure, which are the whole point of catching it.
+    pretty_exceptions_enable=False,
+    context_settings={"help_option_names": ["-h", "--help"]},
+)
+volume_app = typer.Typer(
+    help="List, create, attach and detach the shared /data volume.",
+    no_args_is_help=True,
+    add_completion=False,
+    rich_markup_mode=None,
+)
+app.add_typer(volume_app, name="volume")
+
+
+def require_root():
+    """Guard for anything that writes system state, or that reads CLUSTER_NAME
+    from cluster.env, which is root-only because it holds the credential."""
+    if os.geteuid() != 0:
+        die("must run as root (use sudo)")
 
 
 def load_env():
@@ -373,7 +409,7 @@ write_files:
       $APT update
       $APT install munge slurmd slurm-client nfs-common chrony
       ( add-apt-repository -y ppa:apptainer/ppa && $APT update && $APT install apptainer ) \\
-        || echo "WARNING: apptainer install failed; see deploy/README.md" >&2
+        || echo "WARNING: apptainer install failed; see the openstack-orchestrator README" >&2
       rm -f /usr/sbin/policy-rc.d
 
       install -d -o munge -g munge -m 0700 /etc/munge
@@ -494,16 +530,38 @@ def write_slurm_conf(facts, node_spec, cpus, real_memory, mem_spec_limit):
     )
 
 
-def cmd_up(args):
+@app.command()
+def up(
+    nodes: Annotated[
+        int,
+        typer.Option("--nodes", min=1, help="total number of compute nodes wanted"),
+    ],
+    flavor: Annotated[
+        str,
+        typer.Option(
+            "--flavor",
+            help="OpenStack flavor for compute nodes (see `cluster flavors`)",
+        ),
+    ],
+    mem_spec_limit: Annotated[
+        Optional[int],
+        typer.Option(
+            "--mem-spec-limit",
+            metavar="MB",
+            help="memory reserved for system use per node "
+            "(default: 10% of RealMemory, minimum 2048)",
+        ),
+    ] = None,
+):
+    """Create or scale compute nodes and wire up SLURM."""
+    require_root()
     env = load_env()
     conn = connect()
     facts = discover(conn)
     cluster_name = env.get("CLUSTER_NAME", "cp")
 
-    flavor_name = args.flavor
-    want = args.nodes
-    if want < 1:
-        die("--nodes must be at least 1")
+    flavor_name = flavor
+    want = nodes
 
     flavor = conn.compute.find_flavor(flavor_name, ignore_missing=True)
     if flavor is None:
@@ -605,7 +663,7 @@ def cmd_up(args):
         )
     info(f"measured {measured} MB on {ready[0][0]} (flavor claims {flavor.ram})")
 
-    override = args.mem_spec_limit or env.get("MEM_SPEC_LIMIT")
+    override = mem_spec_limit or env.get("MEM_SPEC_LIMIT")
     real_memory, mem_spec_limit, schedulable = memory_plan(measured, override)
     if schedulable <= 0:
         die(
@@ -651,7 +709,14 @@ def cmd_up(args):
     show_sinfo()
 
 
-def cmd_down(args):
+@app.command()
+def down(
+    yes: Annotated[
+        bool, typer.Option("--yes", help="skip the confirmation prompt")
+    ] = False,
+):
+    """Delete this cluster's compute nodes."""
+    require_root()
     env = load_env()
     conn = connect()
     cluster_name = env.get("CLUSTER_NAME", "cp")
@@ -667,7 +732,7 @@ def cmd_down(args):
     for n in nodes:
         print(f"  {n.name}")
     print("The head node is not affected.")
-    if not args.yes:
+    if not yes:
         typed = input(f"Type the cluster name ({cluster_name}) to confirm: ").strip()
         if typed != cluster_name:
             die("confirmation did not match, nothing deleted")
@@ -699,7 +764,8 @@ def show_sinfo():
     subprocess.run(["sinfo"], check=False)
 
 
-def cmd_flavors(args):
+@app.command()
+def flavors():
     """List flavors and the memory each would actually leave for jobs."""
     conn = connect()
     rows = []
@@ -863,7 +929,9 @@ def setup_data(dev, force_format, node_ips):
     write_exports(node_ips)
 
 
-def cmd_volume_list(args):
+@volume_app.command("list")
+def volume_list():
+    """List volumes in this project, and which are attachable."""
     conn = connect()
     vols = list(conn.block_storage.volumes())
     if not vols:
@@ -914,23 +982,32 @@ def refresh_data_mounts(conn, facts, cluster_name):
             )
 
 
-def cmd_volume_detach(args):
+@volume_app.command("detach")
+def volume_detach(
+    name: Annotated[str, typer.Argument(help="volume to detach")],
+    yes: Annotated[
+        bool, typer.Option("--yes", help="skip the confirmation prompt")
+    ] = False,
+    force: Annotated[
+        bool, typer.Option("--force", help="detach even while SLURM jobs are running")
+    ] = False,
+):
+    """Unexport, unmount and detach the /data volume, so another can take its place."""
+    require_root()
     env = load_env()
     conn = connect()
     facts = discover(conn)
     cluster_name = env.get("CLUSTER_NAME", "cp")
 
-    vol = conn.block_storage.find_volume(args.name, ignore_missing=True)
+    vol = conn.block_storage.find_volume(name, ignore_missing=True)
     if vol is None:
-        die(f"no volume named {args.name!r}. `cluster volume list` shows what exists.")
+        die(f"no volume named {name!r}. `cluster volume list` shows what exists.")
     mine = [a for a in (vol.attachments or []) if a.get("server_id") == facts["id"]]
     if not mine:
-        die(
-            f"{args.name!r} is not attached to this head, so there is nothing to detach."
-        )
+        die(f"{name!r} is not attached to this head, so there is nothing to detach.")
 
     live = running_jobs()
-    if live and not args.force:
+    if live and not force:
         die(
             f"{live} SLURM job(s) are still running, and every one of them can be "
             f"using /data.\n"
@@ -940,13 +1017,10 @@ def cmd_volume_detach(args):
         )
 
     current = data_device()
-    if not args.yes:
-        print(f"About to unexport, unmount and detach {args.name} ({vol.size} GB).")
+    if not yes:
+        print(f"About to unexport, unmount and detach {name} ({vol.size} GB).")
         print("Every compute node loses /data until you attach another volume.")
-        if (
-            input(f"Type the volume name ({args.name}) to confirm: ").strip()
-            != args.name
-        ):
+        if input(f"Type the volume name ({name}) to confirm: ").strip() != name:
             die("confirmation did not match, nothing done")
 
     # Unexport first. nfsd holds a reference to the filesystem, so umount would
@@ -974,7 +1048,7 @@ def cmd_volume_detach(args):
     kept = [ln for ln in fstab.read_text().splitlines() if " /data " not in ln]
     fstab.write_text("\n".join([*kept, ""]))
 
-    info(f"detaching {args.name}")
+    info(f"detaching {name}")
     api_retry(conn.compute.delete_volume_attachment, vol.id, facts["id"])
     end = time.time() + 300
     while time.time() < end:
@@ -983,36 +1057,59 @@ def cmd_volume_detach(args):
             break
         time.sleep(5)
     else:
-        die(f"{args.name} did not reach 'available' within 300s. Check Horizon.")
+        die(f"{name} did not reach 'available' within 300s. Check Horizon.")
 
     refresh_data_mounts(conn, facts, cluster_name)
-    info(f"{args.name} detached. Attach another with: sudo cluster volume attach NAME")
+    info(f"{name} detached. Attach another with: sudo cluster volume attach NAME")
 
 
-def cmd_volume_create(args):
+@volume_app.command("create")
+def volume_create(
+    size: Annotated[int, typer.Option("--size", metavar="GB", min=1)],
+    name: Annotated[
+        Optional[str], typer.Option("--name", help="default: <CLUSTER_NAME>-data")
+    ] = None,
+):
+    """Create a new volume."""
+    require_root()
     env = load_env()
     conn = connect()
-    name = args.name or f"{env.get('CLUSTER_NAME', 'cp')}-data"
+    name = name or f"{env.get('CLUSTER_NAME', 'cp')}-data"
     if conn.block_storage.find_volume(name, ignore_missing=True):
         die(
             f"a volume named {name!r} already exists. "
             f"Pick another --name, or attach that one."
         )
-    info(f"creating {args.size} GB volume {name}")
-    vol = conn.block_storage.create_volume(size=args.size, name=name)
+    info(f"creating {size} GB volume {name}")
+    vol = conn.block_storage.create_volume(size=size, name=name)
     conn.block_storage.wait_for_status(
         vol, status="available", failures=["error"], wait=600
     )
     info(f"created {name}. Attach it with: sudo cluster volume attach {name}")
 
 
-def cmd_volume_attach(args):
+@volume_app.command("attach")
+def volume_attach(
+    name: Annotated[str, typer.Argument(help="volume to attach")],
+    force_format: Annotated[
+        bool,
+        typer.Option(
+            "--force-format",
+            help="erase an existing non-xfs filesystem. Destroys data.",
+        ),
+    ] = False,
+):
+    """Attach a volume and set it up as /data, then export it over NFS.
+
+    Formats only if the volume is blank.
+    """
+    require_root()
     conn = connect()
     facts = discover(conn)
     cluster_name = load_env().get("CLUSTER_NAME", "cp")
-    vol = conn.block_storage.find_volume(args.name, ignore_missing=True)
+    vol = conn.block_storage.find_volume(name, ignore_missing=True)
     if vol is None:
-        die(f"no volume named {args.name!r}. `cluster volume list` shows what exists.")
+        die(f"no volume named {name!r}. `cluster volume list` shows what exists.")
 
     # Redo the /data setup without touching the attachment. This is
     # what makes the command a repair tool as well as a setup one, e.g. to fix an
@@ -1022,18 +1119,16 @@ def cmd_volume_attach(args):
     if mine:
         dev = mine[0].get("device")
         if not dev:
-            die(f"{args.name!r} is attached here but reports no device. Check `lsblk`.")
-        info(f"{args.name} is already attached at {dev}, re-running /data setup")
-        setup_data(
-            dev, args.force_format, compute_node_ips(conn, facts, cluster_name)
-        )
+            die(f"{name!r} is attached here but reports no device. Check `lsblk`.")
+        info(f"{name} is already attached at {dev}, re-running /data setup")
+        setup_data(dev, force_format, compute_node_ips(conn, facts, cluster_name))
         refresh_data_mounts(conn, facts, cluster_name)
         info("done. /data is mounted and exported.")
         return
 
     if vol.status != "available":
         die(
-            f"volume {args.name!r} is {vol.status} and attached elsewhere. "
+            f"volume {name!r} is {vol.status} and attached elsewhere. "
             f"Detach it from its current server first."
         )
 
@@ -1042,7 +1137,7 @@ def cmd_volume_attach(args):
     current = data_device()
     if current:
         die(
-            f"/data is already mounted from {current}, so {args.name!r} cannot "
+            f"/data is already mounted from {current}, so {name!r} cannot "
             f"become /data.\n"
             f"       There is only one shared /data. To grow it, extend the volume "
             f"you already have:\n"
@@ -1052,7 +1147,7 @@ def cmd_volume_attach(args):
         )
 
     before = block_devices()
-    info(f"attaching {args.name} ({vol.size} GB) to {facts['name']}")
+    info(f"attaching {name} ({vol.size} GB) to {facts['name']}")
     conn.compute.create_volume_attachment(facts["id"], volume_id=vol.id)
 
     dev = None
@@ -1068,14 +1163,18 @@ def cmd_volume_attach(args):
             "volume attached via the API but no new block device appeared. Check `lsblk`."
         )
     info(f"appeared as {dev}")
-    setup_data(dev, args.force_format, compute_node_ips(conn, facts, cluster_name))
+    setup_data(dev, force_format, compute_node_ips(conn, facts, cluster_name))
     refresh_data_mounts(conn, facts, cluster_name)
     info("done. /data is mounted and exported.")
 
 
-def cmd_facts(args):
-    """Emit discovered facts for head-setup.sh to source, so the shell side
-    never has to re-derive any of this."""
+@app.command()
+def facts():
+    """Print discovered cluster facts as shell variables.
+
+    Emitted for head-setup.sh to source, so the shell side never has to
+    re-derive any of this.
+    """
     conn = connect()
     facts = discover(conn)
     print(f"CLUSTER_SELF_ID={facts['id']}")
@@ -1085,7 +1184,11 @@ def cmd_facts(args):
     print(f"CLUSTER_CIDRS='{' '.join(facts['cidrs'])}'")
 
 
-def cmd_status(args):
+@app.command()
+def status():
+    """Show this cluster's instances and sinfo."""
+    # Reads CLUSTER_NAME from the root-only cluster.env, so it needs sudo too.
+    require_root()
     env = load_env()
     conn = connect()
     facts = discover(conn)
@@ -1110,87 +1213,13 @@ def cmd_status(args):
 
 
 def main():
-    p = argparse.ArgumentParser(
-        prog="cluster",
-        description=__doc__,
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    sub = p.add_subparsers(dest="cmd", required=True)
+    """Console-script entry point.
 
-    up = sub.add_parser("up", help="create or scale compute nodes and wire up SLURM")
-    up.add_argument(
-        "--nodes", type=int, required=True, help="total number of compute nodes wanted"
-    )
-    up.add_argument(
-        "--flavor",
-        required=True,
-        help="OpenStack flavor for compute nodes (see `cluster flavors`)",
-    )
-    up.add_argument(
-        "--mem-spec-limit",
-        type=int,
-        metavar="MB",
-        help="memory reserved for system use per node "
-        "(default: 10%% of RealMemory, minimum 2048)",
-    )
-    up.set_defaults(func=cmd_up, needs_root=True)
-
-    dn = sub.add_parser("down", help="delete this cluster's compute nodes")
-    dn.add_argument("--yes", action="store_true", help="skip the confirmation prompt")
-    dn.set_defaults(func=cmd_down, needs_root=True)
-
-    st = sub.add_parser("status", help="show instances and sinfo")
-    # Reads CLUSTER_NAME from the root-only cluster.env, so it needs sudo too.
-    st.set_defaults(func=cmd_status, needs_root=True)
-
-    fl = sub.add_parser(
-        "flavors", help="list flavors and the memory each leaves for jobs"
-    )
-    fl.set_defaults(func=cmd_flavors)
-
-    vol = sub.add_parser("volume", help="manage the shared /data volume")
-    volsub = vol.add_subparsers(dest="volcmd", required=True)
-
-    vl = volsub.add_parser("list", help="list volumes in this project")
-    vl.set_defaults(func=cmd_volume_list)
-
-    vc = volsub.add_parser("create", help="create a new volume")
-    vc.add_argument("--size", type=int, required=True, metavar="GB")
-    vc.add_argument("--name", help="default: <CLUSTER_NAME>-data")
-    vc.set_defaults(func=cmd_volume_create, needs_root=True)
-
-    va = volsub.add_parser(
-        "attach",
-        help="attach a volume and set it up as /data "
-        "(formats only if blank), then export it over NFS",
-    )
-    va.add_argument("name")
-    va.add_argument(
-        "--force-format",
-        action="store_true",
-        help="erase an existing non-xfs filesystem. Destroys data.",
-    )
-    va.set_defaults(func=cmd_volume_attach, needs_root=True)
-
-    vd = volsub.add_parser(
-        "detach",
-        help="unexport, unmount and detach the /data volume, so another can take its place",
-    )
-    vd.add_argument("name")
-    vd.add_argument("--yes", action="store_true", help="skip the confirmation prompt")
-    vd.add_argument(
-        "--force", action="store_true", help="detach even while SLURM jobs are running"
-    )
-    vd.set_defaults(func=cmd_volume_detach, needs_root=True)
-
-    fa = sub.add_parser("facts", help="print discovered cluster facts as shell vars")
-    fa.set_defaults(func=cmd_facts)
-
-    args = p.parse_args()
-    if getattr(args, "needs_root", False) and os.geteuid() != 0:
-        die("must run as root (use sudo)")
+    Typer/Click handle parsing and their own exits; this only turns the two
+    failure modes that are worth a plain sentence into one.
+    """
     try:
-        args.func(args)
+        app()
     except openstack.exceptions.SDKException as e:
         # A traceback here is noise: the useful thing to say is that `up` is
         # additive, so whatever it already created is kept and re-running
