@@ -1,7 +1,6 @@
 # openstack-orchestrator
 
 Stand up and manage a self-managed SLURM cluster on a private OpenStack tenant with **instance/volume-only** access (no Magnum, Heat or Manila), sharing one **Cinder volume** over NFS.
-Runbook for running this pipeline on a private OpenStack tenant with **instance/volume-only** access (no Magnum/Heat/Manila), no GPU, sharing one **Cinder volume**.
 
 You create **one head node** in the Horizon dashboard. It builds everything else itself through the OpenStack API: the data volume, the compute nodes, the SLURM config and the NFS export.
 
