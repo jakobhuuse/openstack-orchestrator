@@ -1,14 +1,14 @@
 #cloud-config
 #
-# Head-node launch template.
+# Head-node launch template. This is the tracked original, with placeholders.
+# Do not put a real credential in it.
 #
-#   cp head.yaml.example head.yaml     # head.yaml is git-ignored
-#   $EDITOR head.yaml                  # fill in the block below
+# Generate a filled-in copy from your clouds.yaml instead of editing by hand:
 #
-# Then paste head.yaml into Horizon's
+#   uvx --from openstack-orchestrator cluster-head-yaml | pbcopy
+#
+# Then paste it into Horizon's
 # Compute -> Instances -> Launch Instance -> Configuration -> Customization Script.
-#
-# DO NOT put your credential in this .example file. It is tracked in git.
 #
 # The head is the ONLY thing you create by hand. It builds the rest of the cluster
 # itself through the OpenStack API.
@@ -78,7 +78,7 @@ write_files:
       export UV_TOOL_DIR=/opt/uv/tools
       export UV_TOOL_BIN_DIR=/usr/local/bin
       export UV_PYTHON_INSTALL_DIR=/opt/uv/python
-      uv tool install --python 3.12 "${CLUSTER_PACKAGE}"
+      uv tool install --python 3.13 "${CLUSTER_PACKAGE}"
 
       exec cluster-head-setup
 
