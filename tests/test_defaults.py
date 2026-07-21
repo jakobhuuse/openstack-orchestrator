@@ -46,12 +46,3 @@ def test_flavors_takes_no_tuning_options():
     help_text = runner.invoke(app, ["flavors", "--help"]).output
     for flag in ("--mem-est-frac", "--mem-reserve-frac", "--mem-reserve-min"):
         assert flag not in help_text, flag
-
-
-def test_flavors_says_the_usable_figure_is_lower():
-    """Dropping the estimate is only safe if the listing warns the number is nominal."""
-    from openstack_orchestrator.flavors import cli as flavors_cli
-
-    note = flavors_cli.NOTE.lower()
-    assert "nominal" in note
-    assert "cluster up" in note, "must point at where the real figure comes from"

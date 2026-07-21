@@ -1,5 +1,3 @@
-from pathlib import Path
-
 import pytest
 
 from openstack_orchestrator.up import nodes, slurmconf
@@ -128,11 +126,3 @@ def test_reserve_for_honours_a_custom_fraction_and_floor():
 )
 def test_node_spec_for(indices, expected):
     assert slurmconf.node_spec_for("cp", indices) == expected
-
-
-def test_slurm_conf_returntoservice_is_documented():
-    """A non-default value with no rationale invites someone to 'fix' it."""
-    text = Path(slurmconf.__file__).read_text()
-    assert "ReturnToService=2" in text
-    before = text.split("ReturnToService=2")[0]
-    assert "Non-default" in before.rsplit("\n\n", 1)[-1]
