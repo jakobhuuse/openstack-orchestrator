@@ -16,11 +16,9 @@ DEFAULT_CLUSTER_NAME = "slurm"
 
 PACKAGE_NAME = "openstack-orchestrator"
 
-# The package is not on any index. It is installed straight from this private
-# GitHub repo by tag, over SSH, with a read-only deploy key the head holds.
-# REPO_URL is the ssh:// git URL that both `git ls-remote` and uv's `git+`
-# install spec are built from.
-REPO_URL = "ssh://git@github.com/jakobhuuse/openstack-orchestrator.git"
+# Prefer GitHub's SSH host on port 443 (ssh.github.com:443) so installs succeed
+# from environments that block outbound TCP/22 but allow TCP/443.
+REPO_URL = "ssh://git@ssh.github.com:443/jakobhuuse/openstack-orchestrator.git"
 
 # The deploy key and its known_hosts, written by the bootstrap. git is pointed
 # at them with GIT_SSH_COMMAND, so nothing secret lands in an install spec or a

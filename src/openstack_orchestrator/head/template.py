@@ -138,6 +138,14 @@ def default_package():
     operator can reach since they fetch this generator the same way. `--package`
     overrides it, for an older release or generating offline.
     """
+    # Ensure GitHub SSH uses the ssh.github.com host on port 443 so installs
+    # succeed from environments that block outbound TCP/22 but allow TCP/443.
+    repo = REPO_URL
+    if "github.com" in repo:
+        m = re.search(r"github\.com[:/](.+)$", repo)
+        if m:
+            path = m.group(1).lstrip("/")
+            return f"git+ssh://git@ssh.github.com:443/{path}@{latest_tag()}"
     return f"git+{REPO_URL}@{latest_tag()}"
 
 
