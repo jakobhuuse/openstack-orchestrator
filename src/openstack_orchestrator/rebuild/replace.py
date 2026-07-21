@@ -26,7 +26,7 @@ SSH_WAIT_SECONDS = 900
 
 
 def resolve_targets(conn, cluster_name, specs):
-    """Turn `3` or `cp-compute-3` into the servers they name."""
+    """Turn `3` or `slurm-compute-3` into the servers they name."""
     by_name = {s.name: s for s in existing_nodes(conn, cluster_name)}
     targets = {}
     for spec in specs:

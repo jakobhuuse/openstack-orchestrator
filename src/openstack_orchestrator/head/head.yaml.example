@@ -5,7 +5,8 @@
 #
 # Generate a filled-in copy from your clouds.yaml instead of editing by hand:
 #
-#   uvx --from openstack-orchestrator cluster-head-yaml | pbcopy
+#   uvx --from "git+ssh://git@github.com/jakobhuuse/openstack-orchestrator.git" \
+#     cluster-head-yaml --deploy-key-file ./deploy_key | pbcopy
 #
 # Then paste it into Horizon's
 # Compute -> Instances -> Launch Instance -> Configuration -> Customization Script.
@@ -36,11 +37,20 @@ write_files:
 
       # Names compute nodes <CLUSTER_NAME>-compute-N, and tags them so that
       # `cluster down` can only ever delete this cluster's own nodes.
-      CLUSTER_NAME=cp
+      CLUSTER_NAME=slurm
 
-      # The published package providing the `cluster` command. Pin the version
-      # to keep a rebuilt head identical to the one it replaces.
-      CLUSTER_PACKAGE=openstack-orchestrator==1.0.0
+      # The `cluster` command, installed straight from the private GitHub repo
+      # by release tag over SSH. Pin the tag to keep a rebuilt head identical to
+      # the one it replaces. `cluster self-update` moves it later.
+      CLUSTER_PACKAGE=openstack-orchestrator @ git+ssh://git@github.com/jakobhuuse/openstack-orchestrator.git@v1.0.0
+
+      # Read-only GitHub deploy key for that repo: the private key base64-encoded
+      # onto one line (added under the repo's Settings -> Deploy keys, with write
+      # access OFF). The head decodes it to /etc/cluster/github_deploy_key and
+      # installs and self-updates with it. Anyone with a shell on the head can
+      # read it, so use a key dedicated to this repo, not a personal one.
+      #   base64 -w0 < deploy_key      (on macOS: base64 < deploy_key)
+      CLUSTER_DEPLOY_KEY_B64=CHANGEME
 
       # =================================================================
 
@@ -60,10 +70,23 @@ write_files:
       # shellcheck source=/dev/null
       . /etc/cluster/cluster.env
 
+      # The install pulls from a private repo, so the deploy key has to be real
+      # before anything else runs. A missing one otherwise fails the install
+      # later with a confusing git error rather than this one clear line.
+      case "${CLUSTER_DEPLOY_KEY_B64:-}" in
+        ""|*CHANGEME*)
+          echo "ERROR: CLUSTER_DEPLOY_KEY_B64 is unset or still CHANGEME in /etc/cluster/cluster.env." >&2
+          echo "       The head installs the orchestrator from a private GitHub repo and needs a" >&2
+          echo "       read-only deploy key for it (Settings -> Deploy keys). Set it, then re-run:" >&2
+          echo "         sudo bash /usr/local/sbin/cluster-bootstrap.sh" >&2
+          exit 1
+          ;;
+      esac
+
       export DEBIAN_FRONTEND=noninteractive
       APT='apt-get -o DPkg::Lock::Timeout=300 -y'
       $APT update
-      $APT install curl ca-certificates
+      $APT install curl ca-certificates git
 
       # uv, rather than pip: it brings its own Python, so the head does not need
       # a system interpreter new enough for the package, and `uv tool install`
@@ -78,6 +101,15 @@ write_files:
       export UV_TOOL_DIR=/opt/uv/tools
       export UV_TOOL_BIN_DIR=/usr/local/bin
       export UV_PYTHON_INSTALL_DIR=/opt/uv/python
+
+      # Decode the deploy key to a root-only file and point git at it. Keeping
+      # the key out of the install URL means it never reaches the world-readable
+      # cloud-init log. uv shells out to git for the git+ssh dependency and picks
+      # up GIT_SSH_COMMAND. accept-new pins github.com's host key on first use.
+      install -d -m 0700 /etc/cluster
+      printf '%s' "${CLUSTER_DEPLOY_KEY_B64}" | base64 -d > /etc/cluster/github_deploy_key
+      chmod 0600 /etc/cluster/github_deploy_key
+      export GIT_SSH_COMMAND="ssh -i /etc/cluster/github_deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/etc/cluster/known_hosts"
       uv tool install --python 3.13 "${CLUSTER_PACKAGE}"
 
       exec cluster-head-setup

@@ -6,13 +6,13 @@ where it goes.
 """
 
 import re
-from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 import openstack.config
 
-from openstack_orchestrator.utils.config import PACKAGE_NAME
+from openstack_orchestrator.utils.config import PACKAGE_NAME, REPO_URL
 from openstack_orchestrator.utils.errors import ClusterError
+from openstack_orchestrator.utils.git import latest_tag
 
 TEMPLATE = "head.yaml.example"
 
@@ -34,13 +34,21 @@ def template_text():
     return path.read_text()
 
 
-def read_cloud(cloud):
+def read_cloud(cloud, clouds_file=None):
     """Pull the three credential values out of clouds.yaml.
 
     These are what Horizon hands you when you create an application credential,
-    so the alternative is retyping an 87-character secret by hand.
+    so the alternative is retyping an 87-character secret by hand. With no
+    clouds_file the SDK's usual search is used (current dir, then
+    ~/.config/openstack, ...); a path pins it to exactly that file.
     """
-    config = openstack.config.OpenStackConfig()
+    if clouds_file and not Path(clouds_file).is_file():
+        raise ClusterError(f"clouds file not found: {clouds_file}")
+    config = (
+        openstack.config.OpenStackConfig(config_files=[str(clouds_file)])
+        if clouds_file
+        else openstack.config.OpenStackConfig()
+    )
     names = config.get_cloud_names()
     try:
         region = config.get_one(cloud=cloud)
@@ -121,22 +129,30 @@ def render(text, values):
 
 
 def default_package():
-    """Pin to the version doing the generating, so a rebuilt head is identical."""
-    try:
-        return f"{PACKAGE_NAME}=={version(PACKAGE_NAME)}"
-    except PackageNotFoundError:
-        return PACKAGE_NAME
+    """Pin to the latest release tag, so a fresh head installs the newest
+    release without the operator naming a version.
+
+    Resolved over the git remote at generate time, which the operator can reach
+    since they fetch this generator the same way. `--package` overrides it, for
+    pinning to an older release or generating offline.
+    """
+    return f"{PACKAGE_NAME} @ git+{REPO_URL}@{latest_tag()}"
 
 
-def render_template(auth_url, cred_id, cred_secret, name, package):
-    """Fill the tracked template in with real values."""
-    return render(
-        template_text(),
-        {
-            "OS_AUTH_URL": auth_url,
-            "OS_APP_CRED_ID": cred_id,
-            "OS_APP_CRED_SECRET": cred_secret,
-            "CLUSTER_NAME": name,
-            "CLUSTER_PACKAGE": package or default_package(),
-        },
-    )
+def render_template(auth_url, cred_id, cred_secret, name, package, deploy_key_b64=None):
+    """Fill the tracked template in with real values.
+
+    The deploy key is left as its CHANGEME placeholder unless one is supplied,
+    since it is a secret the operator provides, not something read from
+    clouds.yaml.
+    """
+    values = {
+        "OS_AUTH_URL": auth_url,
+        "OS_APP_CRED_ID": cred_id,
+        "OS_APP_CRED_SECRET": cred_secret,
+        "CLUSTER_NAME": name,
+        "CLUSTER_PACKAGE": package or default_package(),
+    }
+    if deploy_key_b64:
+        values["CLUSTER_DEPLOY_KEY_B64"] = deploy_key_b64
+    return render(template_text(), values)

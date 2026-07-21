@@ -6,6 +6,7 @@ produce the template that creates one, and `cluster-head-setup` runs during
 cloud-init before anything else is in place.
 """
 
+import base64
 from pathlib import Path
 from typing import Annotated
 
@@ -55,10 +56,29 @@ def head_yaml_command(
     ] = "openstack",
     name: Annotated[
         str, typer.Option("--name", help="CLUSTER_NAME, which also names the compute nodes")
-    ] = "cp",
+    ] = "slurm",
     package: Annotated[
         str | None,
-        typer.Option("--package", help="override the pinned CLUSTER_PACKAGE requirement"),
+        typer.Option(
+            "--package",
+            help="override CLUSTER_PACKAGE. Defaults to the latest release tag.",
+        ),
+    ] = None,
+    deploy_key_file: Annotated[
+        Path | None,
+        typer.Option(
+            "--deploy-key-file",
+            help="read a private deploy key from this file and fill "
+            "CLUSTER_DEPLOY_KEY_B64. Left as CHANGEME to paste in by hand.",
+        ),
+    ] = None,
+    clouds_file: Annotated[
+        Path | None,
+        typer.Option(
+            "--clouds-file",
+            help="path to a specific clouds.yaml. Default: the SDK's usual search "
+            "(current dir, then ~/.config/openstack, ...).",
+        ),
     ] = None,
     output: Annotated[
         Path | None,
@@ -80,7 +100,7 @@ def head_yaml_command(
     that no local program ever reads is a liability with nothing to offset it.
     """
     try:
-        auth_url, cred_id, cred_secret = read_cloud(cloud)
+        auth_url, cred_id, cred_secret = read_cloud(cloud, clouds_file)
         if not no_verify:
             user, project, roles = verify(auth_url, cred_id, cred_secret)
             # Diagnostics on stderr, so a pipe carries only the template.
@@ -92,7 +112,12 @@ def head_yaml_command(
                 prefix="==> ",
                 err=True,
             )
-        text = render_template(auth_url, cred_id, cred_secret, name, package)
+        deploy_key_b64 = None
+        if deploy_key_file:
+            if not deploy_key_file.is_file():
+                raise ClusterError(f"deploy key file not found: {deploy_key_file}")
+            deploy_key_b64 = base64.b64encode(deploy_key_file.read_bytes()).decode()
+        text = render_template(auth_url, cred_id, cred_secret, name, package, deploy_key_b64)
     except ClusterError as exception:
         fail("cluster-head-yaml", exception)
         raise typer.Exit(1) from exception

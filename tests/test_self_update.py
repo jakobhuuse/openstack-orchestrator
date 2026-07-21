@@ -104,3 +104,53 @@ def test_installed_version_parses_uv_tool_list(listing, expected, monkeypatch):
         up, "run", lambda *a, **k: type("R", (), {"returncode": 0, "stdout": listing})()
     )
     assert up.installed_version() == expected
+
+
+def _fake_run(recorder, returncode=0, stdout="", stderr=""):
+    def run(cmd, **kw):
+        recorder.append(cmd)
+        return type("R", (), {"returncode": returncode, "stdout": stdout, "stderr": stderr})()
+
+    return run
+
+
+def test_upgrade_installs_the_requested_tag(monkeypatch):
+    cmds = []
+    monkeypatch.setattr(up, "uv_path", lambda: "/usr/local/bin/uv")
+    monkeypatch.setattr(up, "uv_env", dict)
+    monkeypatch.setattr(up, "run", _fake_run(cmds))
+    up.upgrade("1.2.0")
+    assert cmds[0][:4] == ["/usr/local/bin/uv", "tool", "install", "--force"]
+    assert cmds[0][-1] == f"openstack-orchestrator @ git+{up.REPO_URL}@v1.2.0"
+
+
+def test_upgrade_defaults_to_the_latest_tag(monkeypatch):
+    cmds = []
+    monkeypatch.setattr(up, "uv_path", lambda: "/usr/local/bin/uv")
+    monkeypatch.setattr(up, "uv_env", dict)
+    monkeypatch.setattr(up, "latest_tag", lambda: "v3.4.5")
+    monkeypatch.setattr(up, "run", _fake_run(cmds))
+    up.upgrade()
+    assert cmds[0][-1] == f"openstack-orchestrator @ git+{up.REPO_URL}@v3.4.5"
+
+
+def test_upgrade_normalizes_a_v_prefixed_version(monkeypatch):
+    cmds = []
+    monkeypatch.setattr(up, "uv_path", lambda: "/usr/local/bin/uv")
+    monkeypatch.setattr(up, "uv_env", dict)
+    monkeypatch.setattr(up, "run", _fake_run(cmds))
+    up.upgrade("v2.0.0")
+    assert cmds[0][-1].endswith("@v2.0.0")
+
+
+def test_record_pin_writes_the_git_spec(tmp_path, monkeypatch):
+    env_file = tmp_path / "cluster.env"
+    env_file.write_text(CLUSTER_ENV)
+    env_file.chmod(0o600)
+    monkeypatch.setattr(config, "ENV_FILE", env_file)
+
+    up.record_pin("1.2.0")
+
+    text = env_file.read_text()
+    assert f"CLUSTER_PACKAGE=openstack-orchestrator @ git+{up.REPO_URL}@v1.2.0" in text
+    assert "OS_APP_CRED_SECRET=s3cr3t" in text

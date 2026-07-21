@@ -12,9 +12,21 @@ SLURM_CONF = Path("/etc/slurm/slurm.conf")
 CGROUP_CONF = Path("/etc/slurm/cgroup.conf")
 METADATA = "http://169.254.169.254/openstack/latest/meta_data.json"
 
-DEFAULT_CLUSTER_NAME = "cp"
+DEFAULT_CLUSTER_NAME = "slurm"
 
 PACKAGE_NAME = "openstack-orchestrator"
+
+# The package is not on any index. It is installed straight from this private
+# GitHub repo by tag, over SSH, with a read-only deploy key the head holds.
+# REPO_URL is the ssh:// git URL that both `git ls-remote` and uv's `git+`
+# install spec are built from.
+REPO_URL = "ssh://git@github.com/jakobhuuse/openstack-orchestrator.git"
+
+# The deploy key and its known_hosts, written by the bootstrap. git is pointed
+# at them with GIT_SSH_COMMAND, so nothing secret lands in an install spec or a
+# world-readable log.
+DEPLOY_KEY = Path("/etc/cluster/github_deploy_key")
+KNOWN_HOSTS = Path("/etc/cluster/known_hosts")
 
 # Where the bootstrap in head.yaml.example put uv's tool install. It exported
 # these for that one shell only, so anything running later has to set them again

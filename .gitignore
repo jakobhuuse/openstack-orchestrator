@@ -28,3 +28,5 @@ CLAUDE.md
 .claude/
 
 head.yaml
+
+deploy_key*

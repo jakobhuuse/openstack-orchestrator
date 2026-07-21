@@ -27,14 +27,27 @@ def test_template_has_no_real_credential():
 
 def test_render_template_substitutes_every_value():
     out = template.render_template(
-        "https://keystone.example:5000", "abc123", "s3cr3t", "hpc", "pkg==9.9.9"
+        "https://keystone.example:5000", "abc123", "s3cr3t", "hpc", "pkg==9.9.9", "a2V5LWI2NA=="
     )
-    assert "CHANGEME" not in out
+    # No env line is left as a placeholder. (The bootstrap script legitimately
+    # mentions CHANGEME in its own deploy-key guard, so match the assignment
+    # form rather than the bare word.)
+    assert "=CHANGEME" not in out
     assert "OS_AUTH_URL=https://keystone.example:5000" in out
     assert "OS_APP_CRED_ID=abc123" in out
     assert "OS_APP_CRED_SECRET=s3cr3t" in out
     assert "CLUSTER_NAME=hpc" in out
     assert "CLUSTER_PACKAGE=pkg==9.9.9" in out
+    assert "CLUSTER_DEPLOY_KEY_B64=a2V5LWI2NA==" in out
+
+
+def test_render_template_leaves_the_deploy_key_placeholder_when_none_given():
+    """The deploy key is a secret the operator supplies, so an unfilled template
+    keeps its placeholder rather than emptying the line."""
+    out = template.render_template(
+        "https://keystone.example:5000", "abc123", "s3cr3t", "hpc", "pkg==9.9.9"
+    )
+    assert "CLUSTER_DEPLOY_KEY_B64=CHANGEME" in out
 
 
 def test_render_preserves_indentation():
@@ -49,8 +62,12 @@ def test_render_rejects_a_key_the_template_does_not_have():
         template.render(template.template_text(), {"NOT_A_REAL_KEY": "x"})
 
 
-def test_default_package_is_a_pinned_requirement():
-    assert template.default_package().startswith("openstack-orchestrator")
+def test_default_package_pins_to_the_latest_release(monkeypatch):
+    monkeypatch.setattr(template, "latest_tag", lambda: "v2.3.4")
+    pkg = template.default_package()
+    assert pkg.startswith("openstack-orchestrator")
+    # A git spec pinned to the latest release tag.
+    assert "git+" in pkg and pkg.endswith("@v2.3.4")
 
 
 def test_reader_only_credential_is_refused():
@@ -63,7 +80,7 @@ def test_generated_template_is_valid_cloud_config():
     """It is pasted into Horizon verbatim, so a YAML slip would only show up at boot."""
     yaml = pytest.importorskip("yaml")
     out = template.render_template(
-        "https://keystone.example:5000", "abc123", "s3cr3t", "cp", "pkg==1.0.0"
+        "https://keystone.example:5000", "abc123", "s3cr3t", "cp", "pkg==1.0.0", "a2V5LWI2NA=="
     )
     parsed = yaml.safe_load(out)
     paths = {f["path"] for f in parsed["write_files"]}

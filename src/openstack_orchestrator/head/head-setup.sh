@@ -104,7 +104,7 @@ cat > /etc/ssh/ssh_config.d/10-cluster.conf <<SSHCFG
 # Host keys are not checked because compute nodes are cattle: \`cluster up\` and
 # \`cluster down\` recycle names and addresses freely, so a remembered key would
 # be stale more often than not and would refuse the login rather than warn.
-Host ${CLUSTER_NAME:-cp}-compute-*
+Host ${CLUSTER_NAME:-slurm}-compute-*
     User ubuntu
     IdentityFile /home/ubuntu/.ssh/id_cluster
     IdentitiesOnly yes
@@ -154,7 +154,7 @@ Build the cluster from here, checking each step as you go:
   cluster flavors                        # memory each flavor leaves for jobs
   cluster volume list                    # existing volumes
   sudo cluster volume create --size 100  # or reuse one you already have
-  sudo cluster volume attach cp-data     # sets up and exports /data
+  sudo cluster volume attach slurm-data  # sets up and exports /data
   sudo cluster up --nodes 8 --flavor m1.large
   sudo cluster status
 
