@@ -16,10 +16,10 @@ The result is one **head** node (slurmctld, NFS server exporting the volume, and
 
 ## Installation
 
-The `cluster` command is a published package. On the head node it is installed for you by the launch template, so you normally never run this by hand:
+There is no package index. The `cluster` command is installed on the head straight from this **private GitHub repo**, by release tag, over SSH, by the launch template, so you normally never run this by hand. The equivalent (which needs read access to the repo, see the deploy-key note under [Deploy](#2-generate-the-launch-template)) is:
 
 ```bash
-uv tool install openstack-orchestrator
+uv tool install "git+ssh://git@github.com/jakobhuuse/openstack-orchestrator.git@v1.0.0"
 ```
 
 For development, clone the repo and work from the checkout:
@@ -70,20 +70,22 @@ The two non-Python files sit inside the package rather than at the repo root bec
 
 - Ubuntu **26.04** cloud image, an SSH keypair, and quota for 1 head + N compute instances, one Cinder volume, one security group.
 - An **application credential** with a role that can create servers and volumes.
+- A **read-only GitHub deploy key** for this repo, so the head can install the orchestrator from the private repo and self-update later. Created in step 2.
+- Outbound access to **github.com** over 443 from the tenant. The head installs and self-updates from there. Everything else it fetches (uv, apt, Nextflow) is over the same egress, so if those work github.com almost certainly does, but it is worth confirming given a firewalled tenant.
 
 ## Deploy
 
 ### 1. OpenStack: security group and application credential
 
-_Network → Security Groups → Create_ `cp-cluster`. Then _Manage Rules → Add Rule_ for each row below. All three are **Ingress** and **IPv4**.
+_Network → Security Groups → Create_ `slurm-cluster`. Then _Manage Rules → Add Rule_ for each row below. All three are **Ingress** and **IPv4**.
 
 | Rule       | Remote         | Value        | Why                                                                       |
 | ---------- | -------------- | ------------ | ------------------------------------------------------------------------- |
 | `SSH`      | CIDR           | `0.0.0.0/0`  | Reach the head. See the note below before narrowing this.                 |
-| `ALL TCP`  | Security Group | `cp-cluster` | Slurm (6817/6818 plus ephemeral for `srun`) and NFS (2049) between nodes. |
-| `ALL ICMP` | Security Group | `cp-cluster` | Optional. Lets you `ping` between nodes when debugging.                   |
+| `ALL TCP`  | Security Group | `slurm-cluster` | Slurm (6817/6818 plus ephemeral for `srun`) and NFS (2049) between nodes. |
+| `ALL ICMP` | Security Group | `slurm-cluster` | Optional. Lets you `ping` between nodes when debugging.                   |
 
-The head reuses **its own** security groups for every compute node it creates, so the `cp-cluster`-to-`cp-cluster` rule is what lets the cluster talk to itself.
+The head reuses **its own** security groups for every compute node it creates, so the `slurm-cluster`-to-`slurm-cluster` rule is what lets the cluster talk to itself.
 
 Narrow the SSH rule to your own address `/32` if your tenant hands out publicly routable floating IPs.
 
@@ -91,29 +93,46 @@ _Identity → Application Credentials → Create_:
 
 - Give it the **`member`** role. `reader` cannot create servers and the build will fail.
 - Set an expiry.
-- Copy the ID and secret. The secret is shown once.
+- On the confirmation dialog, click **Download clouds.yaml** (the same one-time screen that shows the secret). It carries the ID and secret, so the generator reads them straight from it and you never copy either by hand. Save it where the SDK looks, `~/.config/openstack/clouds.yaml`, or keep its path for `--clouds-file`.
 
 ### 2. Generate the launch template
 
-Download `clouds.yaml` for that application credential from Horizon, then render the launch template from it. No checkout and no install are needed, `uvx` fetches the package for the one command:
+First create the deploy key. Generate a keypair and add the public half to the repo:
 
 ```bash
-uvx --from openstack-orchestrator cluster-head-yaml | pbcopy
+ssh-keygen -t ed25519 -f deploy_key -N "" -C slurm-cluster-head
+```
+
+Then in GitHub under the repo's _Settings → Deploy keys → Add deploy key_, paste `deploy_key.pub` with **write access OFF**. The private `deploy_key` is what the head uses to install the orchestrator and to self-update.
+
+With that `clouds.yaml` in place (from step 1), render the launch template from it. Fetching the generator itself reads from this private repo, which as its developer you already have SSH access to:
+
+```bash
+uvx --from "git+ssh://git@github.com/jakobhuuse/openstack-orchestrator.git" \
+  cluster-head-yaml --deploy-key-file ./deploy_key | pbcopy
 ```
 
 It reads `auth_url` and the credential from `clouds.yaml`, so nothing is retyped, and it authenticates against Keystone first to check the credential actually carries a role that can create servers and volumes. That check is worth having: a `reader` credential builds a head that boots perfectly and only fails later, at the first `cluster volume create`. Only Keystone is contacted, so this still works on tenants that firewall the rest of the API.
+
+The generated `CLUSTER_PACKAGE` pins the head to the **latest release tag** by default, resolved from the repo at generate time, so you never type a version. Pass `--package` to pin a specific or older release.
 
 Useful flags:
 
 | Flag | Meaning |
 |---|---|
 | `--cloud NAME` | Which `clouds.yaml` entry to read. Default `openstack`. |
-| `--name NAME` | `CLUSTER_NAME`, which also names the compute nodes. Default `cp`. |
-| `--package SPEC` | Override the pinned version. Defaults to the version generating it. |
-| `-o PATH` | Write to a file instead of stdout. The file holds the secret in cleartext. |
+| `--clouds-file PATH` | Read a specific `clouds.yaml`. Default: the SDK's usual search. |
+| `--name NAME` | `CLUSTER_NAME`, which also names the compute nodes. Default `slurm`. |
+| `--deploy-key-file PATH` | Read a private deploy key and fill `CLUSTER_DEPLOY_KEY_B64`. Left as `CHANGEME` to paste in by hand. |
+| `--package SPEC` | Override `CLUSTER_PACKAGE`. Defaults to the latest release tag. |
+| `-o PATH` | Write to a file instead of stdout. The file holds secrets in cleartext. |
 | `--no-verify` | Skip the Keystone check, for generating offline. |
 
-Output goes to stdout and diagnostics to stderr, so the pipe above carries only the template. **There is deliberately no `head.yaml` in the normal flow.** A file holding an application credential that no local program ever reads is a liability with nothing to offset it, and piping straight to the clipboard skips it entirely. `-o` exists for when you want one anyway, and writes it `0600`.
+If you keep several `clouds.yaml` files, the SDK uses the first it finds (current dir, then `~/.config/openstack`, then `/etc/openstack`) rather than merging them, so `--clouds-file PATH` is how you point at a specific one. `--cloud NAME` selects an entry within the chosen file, and a wrong name is answered with the list of entries it did find.
+
+Output goes to stdout and diagnostics to stderr, so the pipe above carries only the template. **There is deliberately no `head.yaml` in the normal flow.** A file holding an application credential and a deploy key that no local program ever reads is a liability with nothing to offset it, and piping straight to the clipboard skips it entirely. `-o` exists for when you want one anyway, and writes it `0600`.
+
+If you omit `--deploy-key-file`, the rendered template keeps `CLUSTER_DEPLOY_KEY_B64=CHANGEME` for you to fill in by hand before launching (base64-encode the private key onto one line first).
 
 To fill it in by hand instead, [head.yaml.example](src/openstack_orchestrator/head/head.yaml.example) is the same template with `CHANGEME` placeholders.
 
@@ -123,11 +142,11 @@ _Compute → Instances → Launch Instance_, then one row per tab of the wizard:
 
 | Tab | Set |
 |---|---|
-| Details | Name: anything, e.g. `cp-head`. The head discovers its own name. |
+| Details | Name: anything, e.g. `slurm-head`. The head discovers its own name. |
 | Source | Ubuntu 26.04, and **Create New Volume: No** |
 | Flavor | Anything modest. The head runs the NFS server and the controller, not jobs. |
 | Networks | Your tenant network |
-| Security Groups | `cp-cluster` |
+| Security Groups | `slurm-cluster` |
 | Key Pair | Yours |
 | Configuration | Paste the generated template into **Customization Script** |
 
@@ -149,7 +168,7 @@ cluster flavors                             # memory each flavor leaves for jobs
 cluster volume list                         # what volumes already exist?
 
 sudo cluster volume create --size 100       # or reuse an existing one
-sudo cluster volume attach cp-data          # sets up /data and exports it
+sudo cluster volume attach slurm-data          # sets up /data and exports it
 
 sudo cluster up --nodes 8 --flavor m1.large # create nodes and wire up SLURM
 sudo cluster status
@@ -201,8 +220,8 @@ No arguments.
 
 ```text
 NAME                          GB  STATUS      ATTACHED TO
-cp-data                      100  available   -               <- attachable
-old-results                  500  in-use      cp-head:/dev/vdb
+slurm-data                      100  available   -               <- attachable
+old-results                  500  in-use      slurm-head:/dev/vdb
 ```
 
 Only `available` volumes can be attached. An `in-use` one must be detached from its current server first.
@@ -218,15 +237,15 @@ Only `available` volumes can be attached. An `in-use` one must be detached from 
 Unexports `/data`, unmounts it, drops its `fstab` entry, and detaches the volume, leaving it `available`. Use it to swap `/data` onto a different volume:
 
 ```bash
-sudo cluster volume detach cp-data
-sudo cluster volume attach cp-data-2
+sudo cluster volume detach slurm-data
+sudo cluster volume attach slurm-data-2
 ```
 
 Order matters and the command handles it: `nfsd` holds a reference to the filesystem, so unmounting before unexporting fails with "target is busy". If the unmount still fails it reports what is holding `/data` rather than doing a lazy unmount, which would hide the problem instead of fixing it.
 
 It refuses while SLURM jobs are running, since every one of them can be using `/data`. It also removes the `fstab` line, without which the next boot blocks trying to mount a volume that is no longer there. Compute nodes are told to remount afterwards, because their NFS handle goes stale the moment `/data` changes underneath them.
 
-To grow storage you do not need any of this. Extend the volume in place instead: `openstack volume set --size <bigger> cp-data && sudo xfs_growfs /data`.
+To grow storage you do not need any of this. Extend the volume in place instead: `openstack volume set --size <bigger> slurm-data && sudo xfs_growfs /data`.
 
 ### `cluster volume create`
 
@@ -291,7 +310,7 @@ It finds the device by watching for the one that appears after the attach, so a 
 
 Creates compute nodes to match the head's own image, network and security groups, waits for them, measures one, then writes `slurm.conf` and `/etc/hosts` and starts the cluster. It also adds the new nodes to the `/data` export, so `up` is what grants them access to shared storage.
 
-`--nodes` is a **target**. It is idempotent and additive: with 4 nodes running, `--nodes 8` creates 4 more. It never deletes, so a lower number creates nothing. Gaps are filled by index, so if you deleted `cp-compute-2` by hand, the next run recreates that one rather than colliding with `cp-compute-3`.
+`--nodes` is a **target**. It is idempotent and additive: with 4 nodes running, `--nodes 8` creates 4 more. It never deletes, so a lower number creates nothing. Gaps are filled by index, so if you deleted `slurm-compute-2` by hand, the next run recreates that one rather than colliding with `slurm-compute-3`.
 
 The reservation is subtracted from `RealMemory` when scheduling, and covers the kernel, sshd, slurmd and the NFS client. By default it is `--mem-reserve-frac` of `RealMemory` with `--mem-reserve-min` as a floor, so small flavors still keep enough back. `--mem-spec-limit` sets it outright and overrides both.
 
@@ -318,7 +337,7 @@ sudo cluster up --nodes 8 --flavor m1.large --mem-spec-limit 6144
 Deletes the named compute nodes and creates replacements under the same names, at the same indices, on the same flavors.
 
 ```bash
-sudo cluster rebuild cp-compute-3
+sudo cluster rebuild slurm-compute-3
 sudo cluster rebuild 3 7 11          # bare indices work too
 ```
 
@@ -348,23 +367,25 @@ Finally it undoes the rest of what `cluster up` wrote: it clears the managed `/e
 
 ### `cluster self-update`
 
-| Argument           | Required | Default | Meaning                                            |
-| ------------------ | -------- | ------- | -------------------------------------------------- |
-| `--version X.Y.Z`  | no       | latest  | Install this exact version, which is how you roll back |
-| `--keep-pin`       | no       | off     | Leave `CLUSTER_PACKAGE` in `cluster.env` unchanged |
+| Argument           | Required | Default    | Meaning                                            |
+| ------------------ | -------- | ---------- | -------------------------------------------------- |
+| `--version X.Y.Z`  | no       | latest tag | Install this exact release tag, which is how you roll back |
+| `--keep-pin`       | no       | off        | Leave `CLUSTER_PACKAGE` in `cluster.env` unchanged |
 
 Upgrades the orchestrator on the head and reports what moved:
 
 ```bash
-sudo cluster self-update              # to the latest release
-sudo cluster self-update --version 1.0.0   # roll back
+sudo cluster self-update              # to the newest vX.Y.Z release tag
+sudo cluster self-update --version 1.0.0   # roll back to an exact tag
 ```
 
-Only the head runs this package. Compute nodes get munge, slurmd and Apptainer and nothing else, so an upgrade needs no draining, touches no running job, and leaves the cluster alone. The next `cluster` you run is the new version.
+Releases are git tags. With no `--version` it finds the highest `vX.Y.Z` tag with `git ls-remote` over the same authenticated remote it installs from, so no extra credential is needed, and installs that. A pre-release tag like `v2.0.0-rc1` is never chosen automatically, but you can install one with `--version 2.0.0-rc1`.
 
-It updates `CLUSTER_PACKAGE` in `cluster.env` to match what it just installed. That pin is what a re-run of the bootstrap reads, so leaving it stale would mean a later repair quietly reinstalling the old version. `--keep-pin` opts out. The rewrite replaces that one line and preserves the rest of the file, and is done by renaming a temporary file over the original, because `cluster.env` is the only copy of your application credential.
+Only the head runs this package. Compute nodes get munge, slurmd and Apptainer and their supporting packages, so an upgrade needs no draining, touches no running job, and leaves the cluster alone. The next `cluster` you run is the new version.
 
-`--version` goes through `uv tool install --force` rather than `uv tool upgrade`, which only ever moves forward. That is what makes rolling back possible.
+It updates `CLUSTER_PACKAGE` in `cluster.env` to the git spec at the tag it just installed. That pin is what a re-run of the bootstrap reads, so leaving it stale would mean a later repair quietly reinstalling the old version. `--keep-pin` opts out. The rewrite replaces that one line and preserves the rest of the file, and is done by renaming a temporary file over the original, because `cluster.env` holds the only copy of your application credential and deploy key.
+
+Every install goes through `uv tool install --force` at the chosen tag rather than `uv tool upgrade`, which only ever moves forward and cannot discover a new git tag. That is what makes both updating and rolling back possible.
 
 If a release changes the head's system configuration, apply it with `sudo cluster-head-setup`, which is idempotent.
 
@@ -374,7 +395,7 @@ No arguments. Prints discovered facts as shell variables, for `head-setup.sh` to
 
 ```text
 CLUSTER_SELF_ID=e21b48ef-...
-CLUSTER_HEAD_NAME=cp-head
+CLUSTER_HEAD_NAME=slurm-head
 CLUSTER_HEAD_IP=10.0.0.53
 CLUSTER_NETWORK='common-computation-net'
 CLUSTER_CIDRS='10.0.0.0/10'
@@ -408,6 +429,7 @@ For a worked example of a Nextflow pipeline built to run on a cluster like this,
 ### The head
 
 - **No `cluster` command after boot**: the bootstrap never finished. `cloud-init status --long`, then `sudo tail -50 /var/log/cloud-init-output.log`. Most likely it could not install `CLUSTER_PACKAGE`, or `cluster-head-setup` refused because a `CHANGEME` placeholder was still in place, which means the raw `.example` got pasted instead of a generated template.
+- **Boot fails installing `CLUSTER_PACKAGE` with a git or "Permission denied (publickey)" error**: the deploy key is missing, wrong, or not added to the repo, or the tenant cannot reach github.com. The bootstrap refuses up front if `CLUSTER_DEPLOY_KEY_B64` is still `CHANGEME`. Check the decoded key at `/etc/cluster/github_deploy_key` and that its public half is on the repo under _Settings → Deploy keys_, then re-run `sudo bash /usr/local/sbin/cluster-bootstrap.sh`. The same key is what `cluster self-update` uses later, so a revoked one shows up there too.
 - **`cluster` exists but every command fails with 403 / "could not connect"**: the credential is wrong or expired. Note the head boots **fine** with a `reader` credential, because setup only reads. You find out at the first `volume create` or `up`. It needs the `member` role.
 - **Re-running the head setup**: `sudo cluster-head-setup` is idempotent and is how you recover a head that came up wrong. It will not regenerate the munge key or SSH key if they exist, so it will not orphan running compute nodes.
 - **Upgrading the orchestrator on a live head**: `sudo cluster self-update`. Do not reach for `uv tool upgrade` directly: the bootstrap installed the tool into `/opt/uv/tools`, and uv only looks there if `UV_TOOL_DIR` is set, which it is not in a normal shell. `self-update` sets it for you.
@@ -423,9 +445,9 @@ For a worked example of a Nextflow pipeline built to run on a cluster like this,
 - **`slurmctld` refuses to start: "read '<other>' from the state files in StateSaveLocation"**: `ClusterName` is derived from `CLUSTER_NAME`, and it changed. Slurm keeps the name it last ran under in `/var/spool/slurmctld/clustername` and refuses to start against a mismatch, because two clusters sharing a `StateSaveLocation` would corrupt it. If the new name is the one you want, drop the stale file and start again: `sudo systemctl stop slurmctld && sudo rm /var/spool/slurmctld/clustername && sudo systemctl start slurmctld`. Queued jobs do not survive this.
 - **Nodes `INVAL`, `Reason=Low RealMemory (reported:X < configured:Y)`**: SLURM rejects any node reporting less memory than `slurm.conf` claims. `cluster up` measures a node to avoid this, so you only see it after editing by hand. Set `RealMemory` at or below the reported number, then `sudo scontrol reconfigure`. No fan-out needed: the head holds the only copy.
 - **Jobs stuck `PD` forever on healthy idle nodes**: the job asks for more than any node offers. `scontrol show job <id>` shows `Reason=Resources`; compare what it requested against the `RealMemory` and `MemSpecLimit` that `cluster up` printed, or `scontrol show node <name>`. No number of nodes fixes a job that fits on none of them.
-- **Getting a shell on a compute node**: from the head, `ssh cp-compute-3`. No sudo, no agent forwarding, no `-i`. Compute nodes have no floating IP, so this only works from the head, which is also the only place the key lives.
-- **A node answers SSH with "Please login as the user ubuntu rather than the user root"**: that node predates the fix below and its copy of *your* key is booby-trapped. Use `ssh cp-compute-N`, which uses the head's key instead and is unaffected. `cluster up` used to copy `/root/.ssh/authorized_keys` from the head verbatim onto each node's `ubuntu` account, and on an Ubuntu cloud image your key sits in root's file behind a forced command that prints exactly that line and hangs up. Nodes created now get a stripped key. Existing nodes keep the bad entry until rebuilt.
-- **`slurmd` never starts on a compute node**: it retries every 15s until the controller answers, so give it a minute. If it persists, `ssh cp-compute-N` and check `systemctl status slurmd` and `journalctl -u slurmd`.
+- **Getting a shell on a compute node**: from the head, `ssh slurm-compute-3`. No sudo, no agent forwarding, no `-i`. Compute nodes have no floating IP, so this only works from the head, which is also the only place the key lives.
+- **A node answers SSH with "Please login as the user ubuntu rather than the user root"**: that node predates the fix below and its copy of *your* key is booby-trapped. Use `ssh slurm-compute-N`, which uses the head's key instead and is unaffected. `cluster up` used to copy `/root/.ssh/authorized_keys` from the head verbatim onto each node's `ubuntu` account, and on an Ubuntu cloud image your key sits in root's file behind a forced command that prints exactly that line and hangs up. Nodes created now get a stripped key. Existing nodes keep the bad entry until rebuilt.
+- **`slurmd` never starts on a compute node**: it retries every 15s until the controller answers, so give it a minute. If it persists, `ssh slurm-compute-N` and check `systemctl status slurmd` and `journalctl -u slurmd`.
 - **Nodes `down`/`drain`, "Munge decode failed"**: the node's munge key does not match the head's. `chrony` keeps clocks synced, so the usual cause is a node left over from a **previous head**: each head generates its own key. Rebuild the affected ones: `sudo cluster rebuild 3 4`. If every node is affected, `sudo cluster down && sudo cluster up --nodes N --flavor F` is faster.
 - **A rebuilt node comes back DOWN and stays there**: `ReturnToService=2` returns a DOWN node to service when it re-registers, but only *with a valid configuration*, so this is a config mismatch rather than a stuck state. Almost always it is the `Low RealMemory` case above. `scontrol show node <name>` gives the reason.
 - **A node stuck `drain` rather than `down`**: `ReturnToService` governs DOWN only, so a drained node stays drained no matter what it reports at registration. Clear it with `sudo scontrol update NodeName=<name> State=RESUME`, or rebuild it.

@@ -19,7 +19,7 @@ def rebuild_command(
         list[str],
         typer.Argument(
             metavar="NODE...",
-            help="nodes to rebuild, by name (cp-compute-3) or bare index (3)",
+            help="nodes to rebuild, by name (slurm-compute-3) or bare index (3)",
         ),
     ],
     yes: Annotated[bool, typer.Option("--yes", help="skip the confirmation prompt")] = False,
