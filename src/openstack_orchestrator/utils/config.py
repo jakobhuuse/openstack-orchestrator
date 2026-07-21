@@ -16,8 +16,6 @@ DEFAULT_CLUSTER_NAME = "slurm"
 
 PACKAGE_NAME = "openstack-orchestrator"
 
-# Prefer GitHub's SSH host on port 443 (ssh.github.com:443) so installs succeed
-# from environments that block outbound TCP/22 but allow TCP/443.
 REPO_URL = "ssh://git@ssh.github.com:443/jakobhuuse/openstack-orchestrator.git"
 
 # The deploy key and its known_hosts, written by the bootstrap. git is pointed
