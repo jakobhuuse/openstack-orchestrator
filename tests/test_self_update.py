@@ -121,7 +121,7 @@ def test_upgrade_installs_the_requested_tag(monkeypatch):
     monkeypatch.setattr(up, "run", _fake_run(cmds))
     up.upgrade("1.2.0")
     assert cmds[0][:4] == ["/usr/local/bin/uv", "tool", "install", "--force"]
-    assert cmds[0][-1] == f"openstack-orchestrator @ git+{up.REPO_URL}@v1.2.0"
+    assert cmds[0][-1] == f"git+{up.REPO_URL}@v1.2.0"
 
 
 def test_upgrade_defaults_to_the_latest_tag(monkeypatch):
@@ -131,7 +131,7 @@ def test_upgrade_defaults_to_the_latest_tag(monkeypatch):
     monkeypatch.setattr(up, "latest_tag", lambda: "v3.4.5")
     monkeypatch.setattr(up, "run", _fake_run(cmds))
     up.upgrade()
-    assert cmds[0][-1] == f"openstack-orchestrator @ git+{up.REPO_URL}@v3.4.5"
+    assert cmds[0][-1] == f"git+{up.REPO_URL}@v3.4.5"
 
 
 def test_upgrade_normalizes_a_v_prefixed_version(monkeypatch):
@@ -152,5 +152,5 @@ def test_record_pin_writes_the_git_spec(tmp_path, monkeypatch):
     up.record_pin("1.2.0")
 
     text = env_file.read_text()
-    assert f"CLUSTER_PACKAGE=openstack-orchestrator @ git+{up.REPO_URL}@v1.2.0" in text
+    assert f"CLUSTER_PACKAGE=git+{up.REPO_URL}@v1.2.0" in text
     assert "OS_APP_CRED_SECRET=s3cr3t" in text

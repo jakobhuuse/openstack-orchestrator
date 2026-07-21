@@ -1,4 +1,5 @@
 import re
+import subprocess
 
 import pytest
 
@@ -65,9 +66,10 @@ def test_render_rejects_a_key_the_template_does_not_have():
 def test_default_package_pins_to_the_latest_release(monkeypatch):
     monkeypatch.setattr(template, "latest_tag", lambda: "v2.3.4")
     pkg = template.default_package()
-    assert pkg.startswith("openstack-orchestrator")
-    # A git spec pinned to the latest release tag.
-    assert "git+" in pkg and pkg.endswith("@v2.3.4")
+    # A bare git+ URL (no `name @ ` prefix, no spaces) so cluster.env sources.
+    assert pkg.startswith("git+")
+    assert pkg.endswith("@v2.3.4")
+    assert " " not in pkg
 
 
 def test_reader_only_credential_is_refused():
@@ -88,3 +90,25 @@ def test_generated_template_is_valid_cloud_config():
     assert parsed["runcmd"]
     env = next(f["content"] for f in parsed["write_files"] if f["path"].endswith("cluster.env"))
     assert "CHANGEME" not in env
+
+
+def test_cluster_env_block_is_shell_sourceable(tmp_path, monkeypatch):
+    """The bootstrap does `. /etc/cluster/cluster.env`, so every value has to be
+    a plain assignment. The `name @ url` spec form has spaces, which makes `@` a
+    command and aborts the boot; a bare git+ URL must stay sourceable."""
+    yaml = pytest.importorskip("yaml")
+    monkeypatch.setattr(template, "latest_tag", lambda: "v1.2.3")
+    out = template.render_template(
+        "https://keystone.example:5000", "abc123", "s3cr3t", "slurm", None, "a2V5LWI2NA=="
+    )
+    env = next(
+        f["content"]
+        for f in yaml.safe_load(out)["write_files"]
+        if f["path"].endswith("cluster.env")
+    )
+    script = tmp_path / "env.sh"
+    script.write_text(env)
+    r = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", f". {script}"], capture_output=True, text=True
+    )
+    assert r.returncode == 0, r.stderr

@@ -42,7 +42,7 @@ write_files:
       # The `cluster` command, installed straight from the private GitHub repo
       # by release tag over SSH. Pin the tag to keep a rebuilt head identical to
       # the one it replaces. `cluster self-update` moves it later.
-      CLUSTER_PACKAGE=openstack-orchestrator @ git+ssh://git@github.com/jakobhuuse/openstack-orchestrator.git@v1.0.0
+      CLUSTER_PACKAGE=git+ssh://git@github.com/jakobhuuse/openstack-orchestrator.git@v1.0.0
 
       # Read-only GitHub deploy key for that repo: the private key base64-encoded
       # onto one line (added under the repo's Settings -> Deploy keys, with write

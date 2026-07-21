@@ -10,7 +10,7 @@ from pathlib import Path
 
 import openstack.config
 
-from openstack_orchestrator.utils.config import PACKAGE_NAME, REPO_URL
+from openstack_orchestrator.utils.config import REPO_URL
 from openstack_orchestrator.utils.errors import ClusterError
 from openstack_orchestrator.utils.git import latest_tag
 
@@ -132,11 +132,13 @@ def default_package():
     """Pin to the latest release tag, so a fresh head installs the newest
     release without the operator naming a version.
 
-    Resolved over the git remote at generate time, which the operator can reach
-    since they fetch this generator the same way. `--package` overrides it, for
-    pinning to an older release or generating offline.
+    A bare git+ URL rather than the PEP 508 `name @ url` form: cluster.env is
+    sourced by the bootstrap, and a value with spaces would run `@` as a command
+    and abort the boot. Resolved over the git remote at generate time, which the
+    operator can reach since they fetch this generator the same way. `--package`
+    overrides it, for an older release or generating offline.
     """
-    return f"{PACKAGE_NAME} @ git+{REPO_URL}@{latest_tag()}"
+    return f"git+{REPO_URL}@{latest_tag()}"
 
 
 def render_template(auth_url, cred_id, cred_secret, name, package, deploy_key_b64=None):

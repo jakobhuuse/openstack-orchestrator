@@ -82,7 +82,10 @@ def upgrade(target=None):
     """
     uv = uv_path()
     tag = f"v{target.lstrip('v')}" if target else latest_tag()
-    spec = f"{PACKAGE_NAME} @ git+{REPO_URL}@{tag}"
+    # A bare git+ URL, not the PEP 508 `name @ url` form: this same spec is
+    # written to cluster.env, which the bootstrap sources, and a value with
+    # spaces would run `@` as a command and abort the boot.
+    spec = f"git+{REPO_URL}@{tag}"
     info(f"installing {spec}")
 
     r = run([uv, "tool", "install", "--force", spec], env=uv_env(), timeout=UPGRADE_TIMEOUT)
@@ -104,6 +107,6 @@ def record_pin(new_version):
     is the full git spec at the tag matching the installed version (releases are
     tagged v<version>), so a rebuilt head lands on exactly this build.
     """
-    spec = f"{PACKAGE_NAME} @ git+{REPO_URL}@v{new_version}"
+    spec = f"git+{REPO_URL}@v{new_version}"
     set_env_value("CLUSTER_PACKAGE", spec)
     info(f"recorded CLUSTER_PACKAGE={spec}")
