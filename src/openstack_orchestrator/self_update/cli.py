@@ -4,11 +4,10 @@ from typing import Annotated
 
 import typer
 
-from openstack_orchestrator.utils import ClusterError
 from openstack_orchestrator.utils.config import require_root
-from openstack_orchestrator.utils.console import fail, ok
+from openstack_orchestrator.utils.console import cluster_error, ok
 
-from . import installed_version, record_pin, running_version, upgrade
+from .updater import pinned_tag, record_pin, upgrade
 
 
 def self_update_command(
@@ -30,25 +29,21 @@ def self_update_command(
     Only the head runs this package, so nothing needs draining and no compute
     node is affected. Rolling back is `--version` with an older release.
     """
-    try:
+    with cluster_error("self-update"):
         require_root()
-        before = running_version()
-        output = upgrade(version)
-        after = installed_version()
-        if not keep_pin and after != "unknown":
-            record_pin(after)
-    except ClusterError as exception:
-        fail("self-update", exception)
-        raise typer.Exit(1) from exception
+        before = pinned_tag()
+        tag, output = upgrade(version)
+        if not keep_pin:
+            record_pin(tag)
 
     if output:
         typer.echo(output)
 
-    if after == before:
-        ok(f"already on {after}, nothing changed")
+    if tag == before:
+        ok(f"already on {tag}, nothing changed")
         return
 
-    ok(f"{before} -> {after}")
+    ok(f"{before} -> {tag}")
     typer.echo(
         "The next `cluster` you run is the new version. If this release changed "
         "the head's\nsystem configuration, apply it with: sudo cluster-head-setup"

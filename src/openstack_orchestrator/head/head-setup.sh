@@ -123,8 +123,12 @@ grep -qs '^Include /etc/ssh/ssh_config.d/\*.conf' /etc/ssh/ssh_config \
 install -d -o slurm -g slurm /var/spool/slurmctld /var/spool/slurmd /var/log/slurm
 
 # --- sanity-check API access now, so a bad credential fails here with a clear
-#     message rather than later inside `cluster up`. ---
-eval "$(cluster facts)"
+#     message rather than later inside `cluster up`. `eval "$(cluster facts)"`
+#     directly would hide a failure: eval's own exit status is what `set -e`
+#     sees, and eval of the empty string it gets on failure is itself a
+#     harmless success. Capturing first makes the assignment fail instead. ---
+facts=$(cluster facts)
+eval "$facts"
 echo "head=${CLUSTER_HEAD_NAME} ip=${CLUSTER_HEAD_IP} net=${CLUSTER_NETWORK} cidrs=${CLUSTER_CIDRS}"
 
 # The mountpoint always exists so paths resolve; `cluster volume attach` fills it.

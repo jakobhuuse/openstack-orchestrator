@@ -2,28 +2,20 @@
 
 import typer
 
-from openstack_orchestrator.utils import ClusterError
-from openstack_orchestrator.utils.cloud import connect, discover
+from openstack_orchestrator.utils.cloud import bootstrap
 from openstack_orchestrator.utils.config import cluster_name as env_cluster_name
-from openstack_orchestrator.utils.config import load_env, require_root
-from openstack_orchestrator.utils.console import fail, note
+from openstack_orchestrator.utils.console import cluster_error, note
 from openstack_orchestrator.utils.slurm import show_sinfo
 
-from . import node_rows
+from .report import node_rows
 
 
 def status_command() -> None:
     """Show this cluster's instances and sinfo."""
-    try:
-        # Reads CLUSTER_NAME from the root-only cluster.env, so it needs sudo too.
-        require_root()
-        cluster_name = env_cluster_name(load_env())
-        conn = connect()
-        facts = discover(conn)
+    with cluster_error("cluster status"):
+        conn, facts, env = bootstrap()
+        cluster_name = env_cluster_name(env)
         rows = node_rows(conn, facts, cluster_name)
-    except ClusterError as exception:
-        fail("cluster status", exception)
-        raise typer.Exit(1) from exception
 
     typer.echo(f"head:    {facts['name']}  {facts['ip']}")
     typer.echo(f"network: {facts['network']}  subnets: {', '.join(facts['cidrs'])}")

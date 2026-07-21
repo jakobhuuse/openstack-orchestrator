@@ -4,14 +4,12 @@ from typing import Annotated
 
 import typer
 
-from openstack_orchestrator.utils import ClusterError
-from openstack_orchestrator.utils.cloud import connect, discover
+from openstack_orchestrator.utils.cloud import bootstrap
 from openstack_orchestrator.utils.config import cluster_name as env_cluster_name
-from openstack_orchestrator.utils.config import load_env, require_root
-from openstack_orchestrator.utils.console import fail, ok
+from openstack_orchestrator.utils.console import cluster_error, ok
 from openstack_orchestrator.utils.slurm import show_sinfo
 
-from . import find_flavor, scale_up
+from .nodes import find_flavor, scale_up
 
 DEFAULT_MEM_RESERVE_FRAC = 0.10
 DEFAULT_MEM_RESERVE_MIN_MB = 2048
@@ -55,13 +53,11 @@ def up_command(
     ] = DEFAULT_MEM_RESERVE_MIN_MB,
 ) -> None:
     """Create or scale compute nodes and wire up SLURM."""
-    try:
-        require_root()
-        env = load_env()
-        conn = connect()
+    with cluster_error("cluster up"):
+        conn, facts, env = bootstrap()
         scale_up(
             conn,
-            discover(conn),
+            facts,
             env_cluster_name(env),
             nodes,
             find_flavor(conn, flavor),
@@ -69,9 +65,6 @@ def up_command(
             reserve_frac=mem_reserve_frac,
             reserve_min_mb=mem_reserve_min,
         )
-    except ClusterError as exception:
-        fail("cluster up", exception)
-        raise typer.Exit(1) from exception
 
     ok("done. Current state:")
     show_sinfo()

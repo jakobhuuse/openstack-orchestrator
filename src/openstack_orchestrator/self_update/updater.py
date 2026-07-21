@@ -9,14 +9,13 @@ vX.Y.Z tag; with one it pins to that exact tag, which is also how you roll back.
 import os
 import re
 import shutil
-from importlib.metadata import PackageNotFoundError, version
 
 from openstack_orchestrator.utils.config import (
-    PACKAGE_NAME,
     REPO_URL,
     UV_PYTHON_INSTALL_DIR,
     UV_TOOL_BIN_DIR,
     UV_TOOL_DIR,
+    load_env,
     set_env_value,
 )
 from openstack_orchestrator.utils.console import info, run
@@ -24,6 +23,8 @@ from openstack_orchestrator.utils.errors import ClusterError
 from openstack_orchestrator.utils.git import git_env, latest_tag
 
 UPGRADE_TIMEOUT = 300
+
+PINNED_TAG_RE = re.compile(r"@(v\d+\.\d+\.\d+)$")
 
 
 def uv_env():
@@ -49,26 +50,19 @@ def uv_path():
     return uv
 
 
-def running_version():
-    """The version of the code executing right now, not what is on disk."""
-    try:
-        return version(PACKAGE_NAME)
-    except PackageNotFoundError:
-        return "unknown"
+def pinned_tag():
+    """The release tag CLUSTER_PACKAGE currently points at, or "unknown".
 
-
-def installed_version():
-    """The version uv now has installed, which after an upgrade is the new one.
-
-    Read back from uv rather than from this process: the running interpreter
-    keeps the metadata it started with, so it would report the old version. The
-    package carries its version in metadata regardless of the git source, so
-    `uv tool list` still prints `openstack-orchestrator vX.Y.Z`.
+    Read from the pin itself rather than package metadata. `importlib.metadata`
+    and `uv tool list` both report the version pyproject.toml had at build time,
+    which only matches the git tag actually installed if every release remembers
+    to bump it in lockstep; drift there would make every self-update report
+    "already on X" regardless of which tag just got installed. The pin carries no
+    such assumption: this module is the only thing that writes it, and always
+    writes the tag it just installed.
     """
-    r = run([uv_path(), "tool", "list"], env=uv_env())
-    if r.returncode != 0:
-        return "unknown"
-    m = re.search(rf"^{re.escape(PACKAGE_NAME)} v(\S+)$", r.stdout, re.M)
+    spec = load_env().get("CLUSTER_PACKAGE", "")
+    m = PINNED_TAG_RE.search(spec)
     return m.group(1) if m else "unknown"
 
 
@@ -78,7 +72,7 @@ def upgrade(target=None):
     With no target it moves to the newest vX.Y.Z tag; with one it pins to that
     exact tag, which is how you roll back. Always `install --force` rather than
     `uv tool upgrade`, because the source is a git tag and upgrade cannot
-    discover a newer one.
+    discover a newer one. Returns the tag installed and uv's own output.
     """
     uv = uv_path()
     tag = f"v{target.lstrip('v')}" if target else latest_tag()
@@ -96,17 +90,18 @@ def upgrade(target=None):
             output,
             "The currently installed version is untouched, so this head still works.",
         )
-    return output
+    return tag, output
 
 
-def record_pin(new_version):
-    """Point CLUSTER_PACKAGE at the git spec for what is now installed.
+def record_pin(tag):
+    """Point CLUSTER_PACKAGE at the git spec for the tag just installed.
 
     cluster.env is what a re-run of the bootstrap reads, so leaving a stale pin
-    there means a later repair would quietly reinstall the old version. The pin
-    is the full git spec at the tag matching the installed version (releases are
-    tagged v<version>), so a rebuilt head lands on exactly this build.
+    there means a later repair would quietly reinstall the old release. Takes the
+    tag `upgrade()` actually installed, not a value reconstructed from package
+    metadata, since that metadata does not reliably track the tag (see
+    `pinned_tag`).
     """
-    spec = f"git+{REPO_URL}@v{new_version}"
+    spec = f"git+{REPO_URL}@{tag}"
     set_env_value("CLUSTER_PACKAGE", spec)
     info(f"recorded CLUSTER_PACKAGE={spec}")

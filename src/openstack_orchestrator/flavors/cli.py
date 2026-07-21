@@ -2,11 +2,10 @@
 
 import typer
 
-from openstack_orchestrator.utils import ClusterError
 from openstack_orchestrator.utils.cloud import connect
-from openstack_orchestrator.utils.console import fail
+from openstack_orchestrator.utils.console import cluster_error
 
-from . import flavor_rows
+from .listing import flavor_rows
 
 NOTE = """
 RAM MB is the flavor's nominal memory, as OpenStack reports it. A booted node
@@ -22,11 +21,8 @@ however many nodes you add."""
 
 def flavors_command() -> None:
     """List the flavors available for compute nodes."""
-    try:
+    with cluster_error("cluster flavors"):
         rows = flavor_rows(connect())
-    except ClusterError as exception:
-        fail("cluster flavors", exception)
-        raise typer.Exit(1) from exception
 
     typer.echo(f"{'NAME':<18}{'VCPUS':>6}{'RAM MB':>9}{'DISK':>6}")
     for name, vcpus, ram, disk in rows:

@@ -4,14 +4,12 @@ from typing import Annotated
 
 import typer
 
-from openstack_orchestrator.utils import ClusterError
-from openstack_orchestrator.utils.cloud import connect, discover
+from openstack_orchestrator.utils.cloud import bootstrap
 from openstack_orchestrator.utils.config import cluster_name as env_cluster_name
-from openstack_orchestrator.utils.config import load_env, require_root
-from openstack_orchestrator.utils.console import error, fail, note, ok
+from openstack_orchestrator.utils.console import cluster_error, confirm, error, note, ok
 from openstack_orchestrator.utils.slurm import show_sinfo
 
-from . import blocking_jobs, replace_nodes, resolve_targets, target_flavors
+from .replace import blocking_jobs, replace_nodes, resolve_targets, target_flavors
 
 
 def rebuild_command(
@@ -32,17 +30,12 @@ def rebuild_command(
     Each node keeps its current flavor, so slurm.conf still describes every node
     correctly and does not need rewriting.
     """
-    try:
-        require_root()
-        cluster_name = env_cluster_name(load_env())
-        conn = connect()
-        facts = discover(conn)
+    with cluster_error("cluster rebuild"):
+        conn, facts, env = bootstrap()
+        cluster_name = env_cluster_name(env)
         targets = resolve_targets(conn, cluster_name, nodes)
         flavor_ids = target_flavors(conn, targets)
         live = blocking_jobs(targets)
-    except ClusterError as exception:
-        fail("cluster rebuild", exception)
-        raise typer.Exit(1) from exception
 
     if live and not force:
         error(
@@ -57,16 +50,10 @@ def rebuild_command(
         typer.echo(f"  {name}")
     typer.echo("Their local disks are lost. /data is on the head and is not touched.")
     if not yes:
-        typed = typer.prompt(f"Type the cluster name ({cluster_name}) to confirm", default="")
-        if typed.strip() != cluster_name:
-            error("confirmation did not match, nothing done")
-            raise typer.Exit(1)
+        confirm("cluster name", cluster_name)
 
-    try:
+    with cluster_error("cluster rebuild"):
         replace_nodes(conn, facts, cluster_name, targets, flavor_ids)
-    except ClusterError as exception:
-        fail("cluster rebuild", exception)
-        raise typer.Exit(1) from exception
 
     ok("done. Current state:")
     show_sinfo()

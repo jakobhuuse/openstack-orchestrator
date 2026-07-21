@@ -5,8 +5,11 @@ Progress is emitted as it happens rather than returned at the end.
 """
 
 import subprocess
+from contextlib import contextmanager
 
 import typer
+
+from openstack_orchestrator.utils.errors import ClusterError
 
 # Continuation lines sit under the first, so a follow-up sentence reads as part
 # of the same message rather than a second one.
@@ -49,6 +52,36 @@ def fail(action, exception):
     """Render a ClusterError under a heading naming what was being attempted."""
     first, *rest = exception.lines or ("",)
     error(f"{action} failed: {first}", *rest)
+
+
+@contextmanager
+def cluster_error(action):
+    """Catch a ClusterError raised inside the block, print it, and exit 1.
+
+    Every command wraps its business logic in this, so the failure mode is
+    identical everywhere: one line naming what was being attempted, followed by
+    the error's own explanation. Only ClusterError is caught here; it is what
+    logic modules raise deliberately, and anything else is a real bug that
+    should keep its traceback.
+    """
+    try:
+        yield
+    except ClusterError as exception:
+        fail(action, exception)
+        raise typer.Exit(1) from exception
+
+
+def confirm(label, value):
+    """Ask the operator to type `value` back, or exit if it does not match.
+
+    Guards a destructive command: the prompt names what has to be typed and
+    the value it must equal, so a mismatch (including an empty answer) aborts
+    rather than assuming consent.
+    """
+    typed = typer.prompt(f"Type the {label} ({value}) to confirm", default="")
+    if typed.strip() != value:
+        error("confirmation did not match, nothing done")
+        raise typer.Exit(1)
 
 
 def run(cmd, **kw):

@@ -13,7 +13,7 @@ import urllib.request
 
 import openstack
 
-from openstack_orchestrator.utils.config import METADATA
+from openstack_orchestrator.utils.config import METADATA, load_env, require_root
 from openstack_orchestrator.utils.console import warn
 from openstack_orchestrator.utils.errors import ClusterError
 from openstack_orchestrator.utils.userdata import compute_user_data
@@ -47,6 +47,29 @@ def self_id():
             return json.load(r)["uuid"]
     except Exception as e:  # noqa: BLE001
         raise ClusterError(f"could not read instance metadata: {e}") from e
+
+
+def boot_volume_image_id(conn, server):
+    """The image a boot-from-volume instance was built from.
+
+    Nova leaves `server.image` empty for a volume-backed instance since it only
+    tracks the volume it boots from, not what that volume was made from. Horizon's
+    Source: Image + Create New Volume: Yes has Cinder create that volume from an
+    image, and Cinder remembers the source in the volume's `volume_image_metadata`
+    regardless of how big the volume ended up (a size matching the flavor's disk
+    is Horizon's own default, not a sign the instance booted any other way).
+    """
+    root_device = server.root_device_name
+    if not root_device:
+        return None
+    for att in conn.compute.volume_attachments(server.id):
+        if att.device != root_device:
+            continue
+        vol = conn.block_storage.get_volume(att.volume_id)
+        image_id = (vol.volume_image_metadata or {}).get("image_id")
+        if image_id:
+            return image_id
+    return None
 
 
 def discover(conn):
@@ -83,9 +106,15 @@ def discover(conn):
     if not groups:
         raise ClusterError("this instance has no security group; compute nodes could not reach it")
 
-    image_id = attr(server.image, "id")
+    image_id = attr(server.image, "id") or boot_volume_image_id(conn, server)
     if not image_id:
-        raise ClusterError("could not determine this instance's image")
+        raise ClusterError(
+            "could not determine this instance's image.",
+            "This instance was booted from a volume whose own metadata does not "
+            "record a source image either.",
+            "Relaunch with Source: Image and Create New Volume: No, or attach a "
+            "volume Cinder created from an image.",
+        )
 
     return {
         "id": server.id,
@@ -97,6 +126,20 @@ def discover(conn):
         "security_groups": groups,
         "image_id": image_id,
     }
+
+
+def bootstrap():
+    """require root, connect, and read this instance's own facts and env.
+
+    The sequence nearly every command needs, in the order it has to happen:
+    root first, since CLUSTER_NAME and the credential live in the root-only
+    cluster.env, then the API connection, then this instance's own facts.
+    """
+    require_root()
+    conn = connect()
+    facts = discover(conn)
+    env = load_env()
+    return conn, facts, env
 
 
 def api_retry(fn, *a, tries=5, delay=10, **kw):

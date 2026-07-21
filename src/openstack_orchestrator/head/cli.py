@@ -13,9 +13,10 @@ from typing import Annotated
 import typer
 
 from openstack_orchestrator.utils import ClusterError
-from openstack_orchestrator.utils.console import emit, fail, note
+from openstack_orchestrator.utils.console import cluster_error, emit, note
 
-from . import read_cloud, render_template, run_head_setup, verify
+from .setup import run_head_setup
+from .template import read_cloud, render_template, verify
 
 setup_app = typer.Typer(
     name="cluster-head-setup",
@@ -42,11 +43,8 @@ def head_setup_command() -> None:
     the munge key or SSH key if they exist, so it will not orphan running
     compute nodes.
     """
-    try:
+    with cluster_error("head setup"):
         run_head_setup()
-    except ClusterError as exception:
-        fail("head setup", exception)
-        raise typer.Exit(1) from exception
 
 
 @yaml_app.command()
@@ -99,7 +97,7 @@ def head_yaml_command(
     deliberately does not create a file: one holding an application credential
     that no local program ever reads is a liability with nothing to offset it.
     """
-    try:
+    with cluster_error("cluster-head-yaml"):
         auth_url, cred_id, cred_secret = read_cloud(cloud, clouds_file)
         if not no_verify:
             user, project, roles = verify(auth_url, cred_id, cred_secret)
@@ -118,9 +116,6 @@ def head_yaml_command(
                 raise ClusterError(f"deploy key file not found: {deploy_key_file}")
             deploy_key_b64 = base64.b64encode(deploy_key_file.read_bytes()).decode()
         text = render_template(auth_url, cred_id, cred_secret, name, package, deploy_key_b64)
-    except ClusterError as exception:
-        fail("cluster-head-yaml", exception)
-        raise typer.Exit(1) from exception
 
     if output:
         output.write_text(text)

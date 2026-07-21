@@ -4,14 +4,13 @@ from typing import Annotated
 
 import typer
 
-from openstack_orchestrator.utils import ClusterError
-from openstack_orchestrator.utils.cloud import connect, discover
+from openstack_orchestrator.utils.cloud import bootstrap, connect
 from openstack_orchestrator.utils.config import cluster_name as env_cluster_name
 from openstack_orchestrator.utils.config import load_env, require_root
-from openstack_orchestrator.utils.console import error, fail, note, ok
+from openstack_orchestrator.utils.console import cluster_error, confirm, error, note, ok
 from openstack_orchestrator.utils.slurm import running_jobs
 
-from . import attach_volume, create_volume, detach_volume, volume_rows
+from .manage import attach_volume, create_volume, detach_volume, volume_rows
 
 app = typer.Typer(
     help="List, create, attach and detach the shared /data volume.",
@@ -27,18 +26,11 @@ app = typer.Typer(
 DEFAULT_NFSD_THREADS = 128
 
 
-def _fail(action, exception):
-    fail(f"volume {action}", exception)
-    raise typer.Exit(1) from exception
-
-
 @app.command("list")
 def volume_list() -> None:
     """List volumes in this project, and which are attachable."""
-    try:
+    with cluster_error("volume list"):
         rows = volume_rows(connect())
-    except ClusterError as exception:
-        _fail("list", exception)
 
     if not rows:
         note("no volumes in this project")
@@ -57,13 +49,11 @@ def volume_create(
     name: Annotated[str | None, typer.Option("--name", help="default: <CLUSTER_NAME>-data")] = None,
 ) -> None:
     """Create a new volume."""
-    try:
+    with cluster_error("volume create"):
         require_root()
         conn = connect()
         name = name or f"{env_cluster_name(load_env())}-data"
         create_volume(conn, name, size)
-    except ClusterError as exception:
-        _fail("create", exception)
 
     ok(f"created {name}. Attach it with: sudo cluster volume attach {name}")
 
@@ -89,13 +79,9 @@ def volume_attach(
 
     Formats only if the volume is blank.
     """
-    try:
-        require_root()
-        conn = connect()
-        facts = discover(conn)
-        attach_volume(conn, facts, env_cluster_name(load_env()), name, force_format, nfsd_threads)
-    except ClusterError as exception:
-        _fail("attach", exception)
+    with cluster_error("volume attach"):
+        conn, facts, env = bootstrap()
+        attach_volume(conn, facts, env_cluster_name(env), name, force_format, nfsd_threads)
 
     ok("done. /data is mounted and exported.")
 
@@ -109,14 +95,10 @@ def volume_detach(
     ] = False,
 ) -> None:
     """Unexport, unmount and detach the /data volume, so another can take its place."""
-    try:
-        require_root()
-        cluster_name = env_cluster_name(load_env())
-        conn = connect()
-        facts = discover(conn)
+    with cluster_error("volume detach"):
+        conn, facts, env = bootstrap()
+        cluster_name = env_cluster_name(env)
         live = running_jobs()
-    except ClusterError as exception:
-        _fail("detach", exception)
 
     if live and not force:
         error(
@@ -129,13 +111,9 @@ def volume_detach(
     if not yes:
         note(f"About to unexport, unmount and detach {name}.")
         typer.echo("Every compute node loses /data until you attach another volume.")
-        if typer.prompt(f"Type the volume name ({name}) to confirm", default="").strip() != name:
-            error("confirmation did not match, nothing done")
-            raise typer.Exit(1)
+        confirm("volume name", name)
 
-    try:
+    with cluster_error("volume detach"):
         detach_volume(conn, facts, cluster_name, name)
-    except ClusterError as exception:
-        _fail("detach", exception)
 
     ok(f"{name} detached. Attach another with: sudo cluster volume attach NAME")
