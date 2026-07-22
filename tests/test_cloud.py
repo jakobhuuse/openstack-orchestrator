@@ -1,4 +1,35 @@
+import keystoneauth1.exceptions as keystone_exceptions
+import pytest
+
 from openstack_orchestrator.utils import cloud
+
+
+def test_api_retry_retries_a_dropped_connection(monkeypatch):
+    """A connection aborting mid-request is exactly the kind of transient
+    failure this exists to paper over, and keystoneauth1 agrees: it is a
+    RetriableConnectionFailure. Previously this fell through to `else: raise`,
+    propagating immediately with zero retries."""
+    monkeypatch.setattr(cloud.time, "sleep", lambda _seconds: None)
+    calls = []
+
+    def flaky():
+        calls.append(1)
+        if len(calls) < 3:
+            raise keystone_exceptions.ConnectFailure("Connection aborted")
+        return "ok"
+
+    assert cloud.api_retry(flaky, tries=5, delay=0) == "ok"
+    assert len(calls) == 3
+
+
+def test_api_retry_gives_up_after_its_tries_are_exhausted(monkeypatch):
+    monkeypatch.setattr(cloud.time, "sleep", lambda _seconds: None)
+
+    def always_drops():
+        raise keystone_exceptions.ConnectFailure("Connection aborted")
+
+    with pytest.raises(keystone_exceptions.ConnectFailure):
+        cloud.api_retry(always_drops, tries=3, delay=0)
 
 
 class FakeServer:
@@ -79,3 +110,50 @@ def test_boot_volume_image_id_none_when_the_volume_has_no_image_metadata():
         volumes_by_id={"vol-root": FakeVolume(None)},
     )
     assert cloud.boot_volume_image_id(conn, FakeServer("/dev/vda")) is None
+
+
+class NodeServer:
+    def __init__(self, name, addresses):
+        self.id = f"id-{name}"
+        self.name = name
+        self.addresses = addresses
+
+
+class NodeCompute:
+    def __init__(self, servers_by_id):
+        self._servers_by_id = servers_by_id
+
+    def get_server(self, server_id):
+        return self._servers_by_id[server_id]
+
+
+class NodeConn:
+    def __init__(self, servers_by_id):
+        self.compute = NodeCompute(servers_by_id)
+
+
+def test_node_entries_excludes_a_node_with_no_fixed_ip(monkeypatch):
+    """One node without a fixed IP (stuck in ERROR, or mid-rebuild elsewhere in
+    the cluster) must not abort /etc/hosts and the /data export for every other
+    node. Matches how `compute_node_ips` in volume/data.py already tolerates
+    the same situation."""
+    fixed_addr = {"OS-EXT-IPS:type": "fixed", "addr": "10.0.0.5"}
+    good = NodeServer("slurm-compute-1", {"net": [fixed_addr]})
+    broken = NodeServer("slurm-compute-12", {"net": []})
+    conn = NodeConn({good.id: good, broken.id: broken})
+    monkeypatch.setattr(cloud, "existing_nodes", lambda conn, cluster_name: [good, broken])
+
+    entries = cloud.node_entries(conn, {"network": "net"}, "slurm")
+
+    assert entries == [("slurm-compute-1", "10.0.0.5")]
+
+
+def test_node_entries_all_present_when_every_node_has_an_ip(monkeypatch):
+    a = NodeServer("slurm-compute-1", {"net": [{"OS-EXT-IPS:type": "fixed", "addr": "10.0.0.5"}]})
+    b = NodeServer("slurm-compute-2", {"net": [{"OS-EXT-IPS:type": "fixed", "addr": "10.0.0.6"}]})
+    conn = NodeConn({a.id: a, b.id: b})
+    monkeypatch.setattr(cloud, "existing_nodes", lambda conn, cluster_name: [a, b])
+
+    entries = cloud.node_entries(conn, {"network": "net"}, "slurm")
+
+    assert entries == [("slurm-compute-1", "10.0.0.5"), ("slurm-compute-2", "10.0.0.6")]

@@ -76,9 +76,12 @@ def confirm(label, value):
 
     Guards a destructive command: the prompt names what has to be typed and
     the value it must equal, so a mismatch (including an empty answer) aborts
-    rather than assuming consent.
+    rather than assuming consent. `default=""` is what lets a bare Enter through
+    as a (failing) empty string instead of click re-prompting forever;
+    `show_default=False` is what stops click then printing that default as a
+    trailing empty `[]` on the prompt.
     """
-    typed = typer.prompt(f"Type the {label} ({value}) to confirm", default="")
+    typed = typer.prompt(f"Type the {label} ({value}) to confirm", default="", show_default=False)
     if typed.strip() != value:
         error("confirmation did not match, nothing done")
         raise typer.Exit(1)

@@ -35,6 +35,20 @@ class ClusterGroup(TyperGroup):
     def invoke(self, ctx):
         try:
             return super().invoke(ctx)
+        except keystone_exceptions.RetriableConnectionFailure as exception:
+            # Caught ahead of ClientException below: a dropped connection is
+            # also one (this class subclasses it), but it is not a rejected
+            # credential, and `api_retry` already retries this exact failure
+            # several times over minutes before it ever reaches here.
+            error(
+                f"could not reach the OpenStack API: {exception}",
+                "This looks like a network or server-side hiccup, not a credential "
+                "problem: the connection dropped mid-request rather than being "
+                "rejected.",
+                "Just re-run; `cluster up`/`rebuild`/`down` keep what they already "
+                "did and continue from there.",
+            )
+            raise typer.Exit(1) from exception
         except keystone_exceptions.ClientException as exception:
             error(
                 f"authentication failed: {exception}",

@@ -11,6 +11,7 @@ import re
 import time
 import urllib.request
 
+import keystoneauth1.exceptions as keystone_exceptions
 import openstack
 
 from openstack_orchestrator.utils.config import METADATA, load_env, require_root
@@ -150,6 +151,13 @@ def api_retry(fn, *a, tries=5, delay=10, **kw):
     moment, not anything wrong with the request. Building a cluster makes API
     calls for ~15 minutes, so meeting one is likely, and a traceback there
     strands the instances it already created.
+
+    A connection dropping mid-call (a proxy hiccup, "Connection aborted") is
+    the same kind of transient failure, just one level below HTTP: keystoneauth1
+    itself calls this class RetriableConnectionFailure. Left uncaught here, it
+    used to propagate all the way to the top-level handler, which mislabeled it
+    as an authentication problem, since it is also (like a real auth failure) a
+    keystoneauth1 ClientException.
     """
     last = None
     for attempt in range(tries):
@@ -164,6 +172,8 @@ def api_retry(fn, *a, tries=5, delay=10, **kw):
                 transient = e.status_code is None or e.status_code >= 500
             elif isinstance(e, openstack.exceptions.SDKException):
                 transient = True  # connection/timeout failures below HTTP
+            elif isinstance(e, keystone_exceptions.RetriableConnectionFailure):
+                transient = True  # a dropped connection, not a rejected credential
             else:
                 raise  # not an API problem at all, do not mask it
             if not transient:
@@ -224,14 +234,23 @@ def server_ip(server, net_name):
 
 
 def node_entries(conn, facts, cluster_name):
-    """(name, fixed IP) for every compute node, which is what /etc/hosts and the
-    NFS export are both built from."""
+    """(name, fixed IP) for every compute node that currently has one.
+
+    /etc/hosts, the NFS export and slurm.conf's NodeName are all re-derived from
+    this on every `up`, `down` and `rebuild`, so a node missing its fixed IP
+    (stuck in ERROR, mid-rebuild, a transient API hiccup) is excluded rather
+    than aborting whatever the caller was actually trying to do to other nodes.
+    It is picked back up automatically once it has an IP again. This matches
+    `compute_node_ips` in volume/data.py, which tolerates the same situation for
+    the same reason.
+    """
     entries = []
     for s in existing_nodes(conn, cluster_name):
         ip = server_ip(api_retry(conn.compute.get_server, s.id), facts["network"])
-        if not ip:
-            raise ClusterError(f"{s.name} has no fixed IP")
-        entries.append((s.name, ip))
+        if ip:
+            entries.append((s.name, ip))
+        else:
+            warn(f"{s.name} has no fixed IP; excluding it from /etc/hosts and the /data export")
     return entries
 
 

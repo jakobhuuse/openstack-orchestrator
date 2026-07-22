@@ -22,6 +22,13 @@ def _probe_app():
     def expired():
         raise keystone_exceptions.http.NotFound("Could not find Application Credential")
 
+    @probe.command("dropped")
+    def dropped():
+        raise keystone_exceptions.ConnectFailure(
+            "Unable to establish connection to https://kapabel.sintef.no:8774/v2.1/servers/x: "
+            "('Connection aborted.', RemoteDisconnected('Remote end closed connection'))"
+        )
+
     @probe.command("bug")
     def bug():
         raise ValueError("not an API problem")
@@ -47,6 +54,20 @@ def test_expired_credentials_are_explained():
     assert result.exit_code == 1
     assert "authentication failed" in result.output
     assert "Application Credentials" in result.output
+    assert "Traceback" not in result.output
+
+
+def test_dropped_connection_is_not_blamed_on_the_credential():
+    """A connection aborting mid-request (ConnectFailure) is also a
+    ClientException, but it is not a rejected credential: it never got far
+    enough to be rejected. Conflating the two sent an operator recreating a
+    perfectly good application credential over what was actually a network blip.
+    """
+    result = runner.invoke(_probe_app(), ["dropped"])
+    assert result.exit_code == 1
+    assert "could not reach the OpenStack API" in result.output
+    assert "authentication failed" not in result.output
+    assert "Application Credentials" not in result.output
     assert "Traceback" not in result.output
 
 
