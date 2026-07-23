@@ -3,9 +3,9 @@
 import time
 from pathlib import Path
 
+from openstack_orchestrator.errors import ClusterError
 from openstack_orchestrator.utils.cloud import api_retry
 from openstack_orchestrator.utils.console import info, run
-from openstack_orchestrator.utils.errors import ClusterError
 from openstack_orchestrator.utils.storage import data_device
 
 from .data import block_devices, compute_node_ips, refresh_data_mounts, setup_data

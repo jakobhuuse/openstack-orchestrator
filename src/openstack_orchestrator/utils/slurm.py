@@ -4,7 +4,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from openstack_orchestrator.utils.config import SLURM_CONF
+from openstack_orchestrator.config import SLURM_CONF
 from openstack_orchestrator.utils.console import note, run, warn
 
 HOSTS_BEGIN = "# BEGIN cluster-managed"
@@ -46,7 +46,7 @@ def show_sinfo():
     """
     if not SLURM_CONF.exists():
         note(
-            "SLURM is not configured yet: no compute nodes have been wired up.",
+            "SLURM is not configured yet. No compute nodes have been wired up.",
             "Run `sudo cluster up --nodes N --flavor FLAVOR`.",
         )
         return

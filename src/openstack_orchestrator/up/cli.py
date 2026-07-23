@@ -4,8 +4,8 @@ from typing import Annotated
 
 import typer
 
+from openstack_orchestrator.config import cluster_name as env_cluster_name
 from openstack_orchestrator.utils.cloud import bootstrap
-from openstack_orchestrator.utils.config import cluster_name as env_cluster_name
 from openstack_orchestrator.utils.console import cluster_error, ok
 from openstack_orchestrator.utils.slurm import show_sinfo
 

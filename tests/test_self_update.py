@@ -1,5 +1,5 @@
+from openstack_orchestrator import config
 from openstack_orchestrator.self_update import updater as up
-from openstack_orchestrator.utils import config
 
 CLUSTER_ENV = """\
 # ===================== EDIT BEFORE LAUNCHING =====================

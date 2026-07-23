@@ -10,8 +10,8 @@ from pathlib import Path
 
 import openstack.config
 
-from openstack_orchestrator.utils.config import REPO_URL
-from openstack_orchestrator.utils.errors import ClusterError
+from openstack_orchestrator.config import REPO_URL
+from openstack_orchestrator.errors import ClusterError
 from openstack_orchestrator.utils.git import latest_tag
 
 TEMPLATE = "head.yaml.example"

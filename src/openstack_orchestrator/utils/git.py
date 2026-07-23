@@ -6,9 +6,9 @@ head's self-update reach GitHub directly over plain HTTPS.
 
 import re
 
-from openstack_orchestrator.utils.config import REPO_URL
+from openstack_orchestrator.config import REPO_URL
+from openstack_orchestrator.errors import ClusterError
 from openstack_orchestrator.utils.console import run
-from openstack_orchestrator.utils.errors import ClusterError
 
 # Only plain vMAJOR.MINOR.PATCH releases count as "latest". A pre-release like
 # v2.0.0-rc1 stays reachable by an explicit version but never wins the pick.

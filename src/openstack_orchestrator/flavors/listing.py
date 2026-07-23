@@ -1,6 +1,6 @@
 """The flavors this credential can see."""
 
-from openstack_orchestrator.utils.errors import ClusterError
+from openstack_orchestrator.errors import ClusterError
 
 
 def flavor_rows(conn):

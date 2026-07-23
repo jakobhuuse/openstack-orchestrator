@@ -7,7 +7,7 @@ no fan-out.
 
 import textwrap
 
-from openstack_orchestrator.utils.config import CGROUP_CONF, SLURM_CONF
+from openstack_orchestrator.config import CGROUP_CONF, SLURM_CONF
 
 
 def node_spec_for(cluster_name, indices):

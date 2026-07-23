@@ -100,7 +100,7 @@ With that `clouds.yaml` in place (from step 1), render the launch template from 
 
 ```bash
 uvx --from "git+https://github.com/jakobhuuse/openstack-orchestrator.git" \
-  cluster-head-yaml | pbcopy
+  cluster-head-yaml --copy
 ```
 
 It reads `auth_url` and the credential from `clouds.yaml`, so nothing is retyped, and it authenticates against Keystone first to check the credential actually carries a role that can create servers and volumes. That check is worth having: a `reader` credential builds a head that boots perfectly and only fails later, at the first `cluster volume create`. Only Keystone is contacted, so this still works on tenants that firewall the rest of the API.
@@ -116,11 +116,12 @@ Useful flags:
 | `--name NAME` | `CLUSTER_NAME`, which also names the compute nodes. Default `slurm`. |
 | `--package SPEC` | Override `CLUSTER_PACKAGE`. Defaults to the latest release tag. |
 | `-o PATH` | Write to a file instead of stdout. The file holds secrets in cleartext. |
+| `-c`, `--copy` | Copy to the clipboard instead of stdout (macOS, Windows, and Linux with `xclip`/`xsel`/`wl-copy`). |
 | `--no-verify` | Skip the Keystone check, for generating offline. |
 
 If you keep several `clouds.yaml` files, the SDK uses the first it finds (current dir, then `~/.config/openstack`, then `/etc/openstack`) rather than merging them, so `--clouds-file PATH` is how you point at a specific one. `--cloud NAME` selects an entry within the chosen file, and a wrong name is answered with the list of entries it did find.
 
-Output goes to stdout and diagnostics to stderr, so the pipe above carries only the template. **There is deliberately no `head.yaml` in the normal flow.** A file holding an application credential that no local program ever reads is a liability with nothing to offset it, and piping straight to the clipboard skips it entirely. `-o` exists for when you want one anyway, and writes it `0600`.
+Output goes to stdout by default and diagnostics to stderr, so a manual pipe would carry only the template; `--copy` skips the pipe entirely. **There is deliberately no `head.yaml` in the normal flow.** A file holding an application credential that no local program ever reads is a liability with nothing to offset it. `-o` exists for when you want one anyway, and writes it `0600`.
 
 To fill it in by hand instead, [head.yaml.example](src/openstack_orchestrator/head/head.yaml.example) is the same template with `CHANGEME` placeholders.
 

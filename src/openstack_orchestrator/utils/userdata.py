@@ -6,12 +6,11 @@ string, and reading it should not mean scrolling past OpenStack calls.
 
 import base64
 
-from openstack_orchestrator.utils.config import MUNGE_KEY
+from openstack_orchestrator.config import MUNGE_KEY
 from openstack_orchestrator.utils.remote import head_pubkey, operator_pubkeys
 
-# hard: block and retry rather than erroring, so a node survives the head
-# restarting nfsd. automount with a short timeout: the node boots before the
-# export necessarily exists, and a plain mount there would fail the unit.
+# Block and retry rather than erroring, so a node survives the head
+# restarting nfsd. automount with a short timeout.
 NFS_MOUNT_OPTS = "rw,_netdev,hard,nofail,x-systemd.automount,x-systemd.mount-timeout=30"
 
 

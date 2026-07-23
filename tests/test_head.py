@@ -3,8 +3,8 @@ import subprocess
 
 import pytest
 
+from openstack_orchestrator.errors import ClusterError
 from openstack_orchestrator.head import setup, template
-from openstack_orchestrator.utils import ClusterError
 
 
 def test_template_ships_with_the_package():

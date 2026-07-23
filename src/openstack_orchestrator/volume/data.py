@@ -6,9 +6,9 @@ Only `cluster volume` does any of this. What the other commands need from
 
 from pathlib import Path
 
+from openstack_orchestrator.errors import ClusterError
 from openstack_orchestrator.utils.cloud import api_retry, existing_nodes, node_entries, server_ip
 from openstack_orchestrator.utils.console import info, run, warn
-from openstack_orchestrator.utils.errors import ClusterError
 from openstack_orchestrator.utils.remote import ssh
 from openstack_orchestrator.utils.storage import data_device, write_exports
 
@@ -39,9 +39,7 @@ def check_nfsd_threads(threads):
 
     rpc.nfsd reads its config only at startup and `enable --now` will not
     restart an nfsd that is already up, so attaching onto a running server can
-    leave the old count in place. Ask the kernel rather than trust the file we
-    just wrote, so a config written but never read surfaces here rather than as
-    an unexplained slow /data.
+    leave the old count in place.
     """
     reported = Path("/proc/fs/nfsd/threads")
     if not reported.exists():  # nfsd not up; nothing to compare against.
@@ -50,7 +48,6 @@ def check_nfsd_threads(threads):
     if actual != str(threads):
         warn(
             f"nfsd is running {actual} threads, not the configured {threads}."
-            "/data will serve the cluster more slowly than it should."
             "Apply with: sudo systemctl restart nfs-kernel-server"
         )
 
@@ -64,7 +61,7 @@ def configure_nfsd_threads(threads):
     """
     Path("/etc/nfs.conf.d").mkdir(parents=True, exist_ok=True)
     Path("/etc/nfs.conf.d/threads.conf").write_text(
-        "# Written by `cluster volume attach`. Do not edit; it is overwritten.\n"
+        "# Written by `cluster volume attach`. Do not edit.\n"
         f"[nfsd]\nthreads={threads}\n"
     )
     run(["systemctl", "enable", "--now", "nfs-kernel-server"])
@@ -101,7 +98,7 @@ def mount_data(dev):
         raise ClusterError(f"no filesystem UUID on {dev} after formatting")
 
     Path("/data").mkdir(parents=True, exist_ok=True)
-    # Mount by UUID, not by device path: the kernel can name the same volume
+    # Mount by UUID, not by device path. The kernel can name the same volume
     # differently across reboots, and an fstab pointing at the wrong disk is
     # a bad way to find that out.
     fstab = Path("/etc/fstab")
@@ -123,7 +120,7 @@ def mount_data(dev):
 
 
 def setup_data(dev, force_format, node_ips, nfsd_threads):
-    """Make `dev` into /data: format if safe, mount, export to `node_ips`."""
+    """Make `dev` into /data. Format if safe, mount, export to `node_ips`."""
     current = data_device()
     if current and current != dev:
         raise ClusterError(

@@ -6,8 +6,8 @@ import subprocess
 import time
 from pathlib import Path
 
-from openstack_orchestrator.utils.config import HEAD_KEY
-from openstack_orchestrator.utils.errors import ClusterError
+from openstack_orchestrator.config import HEAD_KEY
+from openstack_orchestrator.errors import ClusterError
 
 SSH_OPTS = [
     "-o",

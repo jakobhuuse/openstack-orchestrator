@@ -14,9 +14,9 @@ import urllib.request
 import keystoneauth1.exceptions as keystone_exceptions
 import openstack
 
-from openstack_orchestrator.utils.config import METADATA, load_env, require_root
+from openstack_orchestrator.config import METADATA, load_env, require_root
+from openstack_orchestrator.errors import ClusterError
 from openstack_orchestrator.utils.console import warn
-from openstack_orchestrator.utils.errors import ClusterError
 from openstack_orchestrator.utils.userdata import compute_user_data
 
 

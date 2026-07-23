@@ -6,8 +6,8 @@ in the first place is `cluster volume`'s alone, and lives in volume/data.py.
 
 from pathlib import Path
 
+from openstack_orchestrator.errors import ClusterError
 from openstack_orchestrator.utils.console import info, run
-from openstack_orchestrator.utils.errors import ClusterError
 
 
 def data_device():
@@ -31,4 +31,4 @@ def write_exports(node_ips):
     else:
         # Silence here would look like success and then fail later as an
         # unexplained empty /data, so say it plainly.
-        info("/data is exported to nothing: this cluster has no compute nodes yet")
+        info("/data is exported to nothing. This cluster has no compute nodes yet")

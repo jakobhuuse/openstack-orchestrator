@@ -1,7 +1,7 @@
 import pytest
 
+from openstack_orchestrator.errors import ClusterError
 from openstack_orchestrator.rebuild import replace
-from openstack_orchestrator.utils import ClusterError
 
 
 class FakeServer:

@@ -1,7 +1,7 @@
 """Deleting this cluster's compute nodes."""
 
+from openstack_orchestrator.config import CGROUP_CONF, SLURM_CONF
 from openstack_orchestrator.utils.cloud import api_retry, existing_nodes, self_id
-from openstack_orchestrator.utils.config import CGROUP_CONF, SLURM_CONF
 from openstack_orchestrator.utils.console import info
 from openstack_orchestrator.utils.slurm import stop_slurmctld, write_hosts_block
 from openstack_orchestrator.utils.storage import data_device, write_exports

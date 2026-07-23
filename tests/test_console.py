@@ -5,7 +5,7 @@ import pathlib
 
 import pytest
 
-from openstack_orchestrator.utils import ClusterError
+from openstack_orchestrator.errors import ClusterError
 from openstack_orchestrator.utils.console import INDENT, fail, info, warn
 
 SRC = pathlib.Path(__file__).resolve().parents[1] / "src" / "openstack_orchestrator"

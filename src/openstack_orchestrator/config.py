@@ -3,7 +3,7 @@
 import os
 from pathlib import Path
 
-from openstack_orchestrator.utils.errors import ClusterError
+from openstack_orchestrator.errors import ClusterError
 
 ENV_FILE = Path("/etc/cluster/cluster.env")
 HEAD_KEY = Path("/etc/cluster/id_ed25519")

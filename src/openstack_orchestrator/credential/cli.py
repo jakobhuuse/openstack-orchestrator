@@ -4,7 +4,7 @@ from typing import Annotated
 
 import typer
 
-from openstack_orchestrator.utils.config import require_root
+from openstack_orchestrator.config import require_root
 from openstack_orchestrator.utils.console import cluster_error, emit, ok
 
 from .rotate import rotate_credential

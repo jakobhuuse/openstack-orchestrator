@@ -9,7 +9,7 @@ bash, so the head needs no repo checkout.
 import os
 from pathlib import Path
 
-from openstack_orchestrator.utils.errors import ClusterError
+from openstack_orchestrator.errors import ClusterError
 
 SCRIPT = "head-setup.sh"
 

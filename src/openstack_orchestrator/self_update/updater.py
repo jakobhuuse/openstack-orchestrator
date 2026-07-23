@@ -10,7 +10,7 @@ import os
 import re
 import shutil
 
-from openstack_orchestrator.utils.config import (
+from openstack_orchestrator.config import (
     REPO_URL,
     UV_PYTHON_INSTALL_DIR,
     UV_TOOL_BIN_DIR,
@@ -18,8 +18,8 @@ from openstack_orchestrator.utils.config import (
     load_env,
     set_env_value,
 )
+from openstack_orchestrator.errors import ClusterError
 from openstack_orchestrator.utils.console import info, run
-from openstack_orchestrator.utils.errors import ClusterError
 from openstack_orchestrator.utils.git import latest_tag
 
 UPGRADE_TIMEOUT = 300

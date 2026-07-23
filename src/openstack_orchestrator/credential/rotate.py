@@ -1,8 +1,8 @@
 """Verifying and installing a new application credential."""
 
+from openstack_orchestrator.config import load_env, set_env_values
+from openstack_orchestrator.errors import ClusterError
 from openstack_orchestrator.head.template import verify
-from openstack_orchestrator.utils.config import load_env, set_env_values
-from openstack_orchestrator.utils.errors import ClusterError
 
 
 def rotate_credential(cred_id, cred_secret):

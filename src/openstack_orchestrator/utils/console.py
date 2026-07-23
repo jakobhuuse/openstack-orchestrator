@@ -4,12 +4,14 @@ Output goes through typer rather than print.
 Progress is emitted as it happens rather than returned at the end.
 """
 
+import shutil
 import subprocess
+import sys
 from contextlib import contextmanager
 
 import typer
 
-from openstack_orchestrator.utils.errors import ClusterError
+from openstack_orchestrator.errors import ClusterError
 
 # Continuation lines sit under the first, so a follow-up sentence reads as part
 # of the same message rather than a second one.
@@ -84,3 +86,31 @@ def confirm(label, value):
 
 def run(cmd, **kw):
     return subprocess.run(cmd, capture_output=True, text=True, **kw)
+
+
+def _clipboard_command():
+    """The clipboard-copy command for this platform, or None if none is found."""
+    if sys.platform == "darwin":
+        return ["pbcopy"]
+    if sys.platform == "win32":
+        return ["clip"]
+    if shutil.which("wl-copy"):
+        return ["wl-copy"]
+    if shutil.which("xclip"):
+        return ["xclip", "-selection", "clipboard"]
+    if shutil.which("xsel"):
+        return ["xsel", "--clipboard", "--input"]
+    return None
+
+
+def copy_to_clipboard(text):
+    """Copy `text` to the system clipboard."""
+    cmd = _clipboard_command()
+    if not cmd:
+        raise ClusterError(
+            "no clipboard command found for this platform.",
+            "Install xclip, xsel or wl-clipboard (Linux), or use -o/redirect instead.",
+        )
+    r = run(cmd, input=text)
+    if r.returncode != 0:
+        raise ClusterError(f"clipboard command failed: {(r.stderr or '').strip()}")

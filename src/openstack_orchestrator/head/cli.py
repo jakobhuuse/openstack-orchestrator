@@ -11,7 +11,7 @@ from typing import Annotated
 
 import typer
 
-from openstack_orchestrator.utils.console import cluster_error, emit, note
+from openstack_orchestrator.utils.console import cluster_error, copy_to_clipboard, emit, note
 
 from .setup import run_head_setup
 from .template import read_cloud, render_template, verify
@@ -76,6 +76,15 @@ def head_yaml_command(
             help="write to a file instead of stdout. The file holds a secret in cleartext.",
         ),
     ] = None,
+    copy: Annotated[
+        bool,
+        typer.Option(
+            "--copy",
+            "-c",
+            help="copy to the clipboard instead of stdout, without piping to a "
+            "platform-specific tool yourself",
+        ),
+    ] = False,
     no_verify: Annotated[
         bool,
         typer.Option("--no-verify", help="skip the Keystone check (use when offline)"),
@@ -83,9 +92,7 @@ def head_yaml_command(
 ) -> None:
     """Render a head.yaml from your clouds.yaml, ready to paste into Horizon.
 
-    Writes to stdout so it can be piped straight to the clipboard, and
-    deliberately does not create a file: one holding an application credential
-    that no local program ever reads is a liability with nothing to offset it.
+    Writes to stdout by default.
     """
     with cluster_error("cluster-head-yaml"):
         auth_url, cred_id, cred_secret = read_cloud(cloud, clouds_file)
@@ -102,9 +109,12 @@ def head_yaml_command(
             )
         text = render_template(auth_url, cred_id, cred_secret, name, package)
 
-    if output:
-        output.write_text(text)
-        output.chmod(0o600)
-        note(f"wrote {output} (mode 0600). It holds a credential: do not commit it.")
-    else:
-        typer.echo(text, nl=False)
+        if output:
+            output.write_text(text)
+            output.chmod(0o600)
+            note(f"wrote {output} (mode 0600). It holds a credential: do not commit it.")
+        elif copy:
+            copy_to_clipboard(text)
+            note("copied to the clipboard. It holds a credential: paste it only into Horizon.")
+        else:
+            typer.echo(text, nl=False)

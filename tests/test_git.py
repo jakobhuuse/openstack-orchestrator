@@ -1,7 +1,7 @@
 import pytest
 
+from openstack_orchestrator.errors import ClusterError
 from openstack_orchestrator.utils import git
-from openstack_orchestrator.utils.errors import ClusterError
 
 
 def _fake_run(returncode=0, stdout="", stderr=""):

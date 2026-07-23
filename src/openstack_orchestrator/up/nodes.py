@@ -2,6 +2,7 @@
 
 import time
 
+from openstack_orchestrator.errors import ClusterError
 from openstack_orchestrator.utils.cloud import (
     api_retry,
     attr,
@@ -13,7 +14,6 @@ from openstack_orchestrator.utils.cloud import (
     wait_gone,
 )
 from openstack_orchestrator.utils.console import info, warn
-from openstack_orchestrator.utils.errors import ClusterError
 from openstack_orchestrator.utils.remote import push_hosts, ssh, wait_for_ssh
 from openstack_orchestrator.utils.slurm import restart_slurmctld, write_hosts_block
 from openstack_orchestrator.utils.storage import data_device, write_exports

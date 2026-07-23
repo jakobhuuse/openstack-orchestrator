@@ -4,7 +4,7 @@ from typing import Annotated
 
 import typer
 
-from openstack_orchestrator.utils.config import require_root
+from openstack_orchestrator.config import require_root
 from openstack_orchestrator.utils.console import cluster_error, ok
 
 from .updater import pinned_tag, record_pin, upgrade

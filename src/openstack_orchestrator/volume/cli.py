@@ -4,9 +4,9 @@ from typing import Annotated
 
 import typer
 
+from openstack_orchestrator.config import cluster_name as env_cluster_name
+from openstack_orchestrator.config import load_env, require_root
 from openstack_orchestrator.utils.cloud import bootstrap, connect
-from openstack_orchestrator.utils.config import cluster_name as env_cluster_name
-from openstack_orchestrator.utils.config import load_env, require_root
 from openstack_orchestrator.utils.console import cluster_error, confirm, error, note, ok
 from openstack_orchestrator.utils.slurm import running_jobs
 
@@ -20,7 +20,7 @@ app = typer.Typer(
 )
 
 # nfsd's stock 8 threads is the usual reason /data feels slow once the whole
-# cluster is on it: every node's reads and writes queue behind those 8. The
+# cluster is on it. Every node's reads and writes queue behind those 8. The
 # right number tracks how many requests the clients have in flight, NOT the
 # head's core count, so it is sized for the number of nodes you expect.
 DEFAULT_NFSD_THREADS = 128
@@ -70,8 +70,8 @@ def volume_attach(
         typer.Option(
             "--nfsd-threads",
             min=1,
-            help="size of the nfsd thread pool serving /data. Raise it if "
-            "/proc/fs/nfsd/pool_stats shows sockets-enqueued climbing under load.",
+            help="size of the nfsd thread pool serving /data. There should "
+            "generally be one thread per compute node"
         ),
     ] = DEFAULT_NFSD_THREADS,
 ) -> None:
