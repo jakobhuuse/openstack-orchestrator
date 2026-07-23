@@ -16,13 +16,7 @@ DEFAULT_CLUSTER_NAME = "slurm"
 
 PACKAGE_NAME = "openstack-orchestrator"
 
-REPO_URL = "ssh://git@ssh.github.com:443/jakobhuuse/openstack-orchestrator.git"
-
-# The deploy key and its known_hosts, written by the bootstrap. git is pointed
-# at them with GIT_SSH_COMMAND, so nothing secret lands in an install spec or a
-# world-readable log.
-DEPLOY_KEY = Path("/etc/cluster/github_deploy_key")
-KNOWN_HOSTS = Path("/etc/cluster/known_hosts")
+REPO_URL = "https://github.com/jakobhuuse/openstack-orchestrator.git"
 
 # Where the bootstrap in head.yaml.example put uv's tool install. It exported
 # these for that one shell only, so anything running later has to set them again

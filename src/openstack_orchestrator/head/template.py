@@ -138,18 +138,11 @@ def default_package():
     operator can reach since they fetch this generator the same way. `--package`
     overrides it, for an older release or generating offline.
     """
-    # Ensure GitHub SSH uses the ssh.github.com host on port 443 so installs
-    # succeed from environments that block outbound TCP/22 but allow TCP/443.
     return f"git+{REPO_URL}@{latest_tag()}"
 
 
-def render_template(auth_url, cred_id, cred_secret, name, package, deploy_key_b64=None):
-    """Fill the tracked template in with real values.
-
-    The deploy key is left as its CHANGEME placeholder unless one is supplied,
-    since it is a secret the operator provides, not something read from
-    clouds.yaml.
-    """
+def render_template(auth_url, cred_id, cred_secret, name, package):
+    """Fill the tracked template in with real values."""
     values = {
         "OS_AUTH_URL": auth_url,
         "OS_APP_CRED_ID": cred_id,
@@ -157,6 +150,4 @@ def render_template(auth_url, cred_id, cred_secret, name, package, deploy_key_b6
         "CLUSTER_NAME": name,
         "CLUSTER_PACKAGE": package or default_package(),
     }
-    if deploy_key_b64:
-        values["CLUSTER_DEPLOY_KEY_B64"] = deploy_key_b64
     return render(template_text(), values)

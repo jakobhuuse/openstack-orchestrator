@@ -1,9 +1,9 @@
 """Upgrading the orchestrator on the head node.
 
 Only the head runs this package. It is not on any index: it is installed
-straight from the private GitHub repo, by release tag, over SSH with a
-read-only deploy key. `cluster self-update` with no version moves to the newest
-vX.Y.Z tag; with one it pins to that exact tag, which is also how you roll back.
+straight from the GitHub repo, by release tag, over HTTPS. `cluster
+self-update` with no version moves to the newest vX.Y.Z tag; with one it pins
+to that exact tag, which is also how you roll back.
 """
 
 import os
@@ -20,7 +20,7 @@ from openstack_orchestrator.utils.config import (
 )
 from openstack_orchestrator.utils.console import info, run
 from openstack_orchestrator.utils.errors import ClusterError
-from openstack_orchestrator.utils.git import git_env, latest_tag
+from openstack_orchestrator.utils.git import latest_tag
 
 UPGRADE_TIMEOUT = 300
 
@@ -28,9 +28,8 @@ PINNED_TAG_RE = re.compile(r"@(v\d+\.\d+\.\d+)$")
 
 
 def uv_env():
-    """Environment for uv: the head's system-wide tool install, plus the SSH
-    command that lets git read the private repo."""
-    env = git_env()
+    """Environment for uv's system-wide tool install."""
+    env = dict(os.environ)
     env.setdefault("UV_TOOL_DIR", UV_TOOL_DIR)
     env.setdefault("UV_TOOL_BIN_DIR", UV_TOOL_BIN_DIR)
     env.setdefault("UV_PYTHON_INSTALL_DIR", UV_PYTHON_INSTALL_DIR)
@@ -67,7 +66,7 @@ def pinned_tag():
 
 
 def upgrade(target=None):
-    """Reinstall the orchestrator from the private repo at a release tag.
+    """Reinstall the orchestrator from the repo at a release tag.
 
     With no target it moves to the newest vX.Y.Z tag; with one it pins to that
     exact tag, which is how you roll back. Always `install --force` rather than

@@ -16,10 +16,10 @@ The result is one **head** node (slurmctld, NFS server exporting the volume, and
 
 ## Installation
 
-There is no package index. The `cluster` command is installed on the head straight from this **private GitHub repo**, by release tag, over SSH, by the launch template, so you normally never run this by hand. The equivalent (which needs read access to the repo, see the deploy-key note under [Deploy](#2-generate-the-launch-template)) is:
+There is no package index. The `cluster` command is installed on the head straight from this GitHub repo, by release tag, over HTTPS, by the launch template, so you normally never run this by hand. The equivalent is:
 
 ```bash
-uv tool install "git+ssh://git@github.com/jakobhuuse/openstack-orchestrator.git@v1.0.0"
+uv tool install "git+https://github.com/jakobhuuse/openstack-orchestrator.git@v1.0.0"
 ```
 
 For development, clone the repo and work from the checkout:
@@ -70,7 +70,6 @@ The two non-Python files sit inside the package rather than at the repo root bec
 
 - Ubuntu **26.04** cloud image, an SSH keypair, and quota for 1 head + N compute instances, one Cinder volume, one security group.
 - An **application credential** with a role that can create servers and volumes.
-- A **read-only GitHub deploy key** for this repo, so the head can install the orchestrator from the private repo and self-update later. Created in step 2.
 - Outbound access to **github.com** over 443 from the tenant. The head installs and self-updates from there. Everything else it fetches (uv, apt, Nextflow) is over the same egress, so if those work github.com almost certainly does, but it is worth confirming given a firewalled tenant.
 
 ## Deploy
@@ -97,19 +96,11 @@ _Identity → Application Credentials → Create_:
 
 ### 2. Generate the launch template
 
-First create the deploy key. Generate a keypair and add the public half to the repo:
+With that `clouds.yaml` in place (from step 1), render the launch template from it:
 
 ```bash
-ssh-keygen -t ed25519 -f deploy_key -N "" -C slurm-cluster-head
-```
-
-Then in GitHub under the repo's _Settings → Deploy keys → Add deploy key_, paste `deploy_key.pub` with **write access OFF**. The private `deploy_key` is what the head uses to install the orchestrator and to self-update.
-
-With that `clouds.yaml` in place (from step 1), render the launch template from it. Fetching the generator itself reads from this private repo, which as its developer you already have SSH access to:
-
-```bash
-uvx --from "git+ssh://git@github.com/jakobhuuse/openstack-orchestrator.git" \
-  cluster-head-yaml --deploy-key-file ./deploy_key | pbcopy
+uvx --from "git+https://github.com/jakobhuuse/openstack-orchestrator.git" \
+  cluster-head-yaml | pbcopy
 ```
 
 It reads `auth_url` and the credential from `clouds.yaml`, so nothing is retyped, and it authenticates against Keystone first to check the credential actually carries a role that can create servers and volumes. That check is worth having: a `reader` credential builds a head that boots perfectly and only fails later, at the first `cluster volume create`. Only Keystone is contacted, so this still works on tenants that firewall the rest of the API.
@@ -123,16 +114,13 @@ Useful flags:
 | `--cloud NAME` | Which `clouds.yaml` entry to read. Default `openstack`. |
 | `--clouds-file PATH` | Read a specific `clouds.yaml`. Default: the SDK's usual search. |
 | `--name NAME` | `CLUSTER_NAME`, which also names the compute nodes. Default `slurm`. |
-| `--deploy-key-file PATH` | Read a private deploy key and fill `CLUSTER_DEPLOY_KEY_B64`. Left as `CHANGEME` to paste in by hand. |
 | `--package SPEC` | Override `CLUSTER_PACKAGE`. Defaults to the latest release tag. |
 | `-o PATH` | Write to a file instead of stdout. The file holds secrets in cleartext. |
 | `--no-verify` | Skip the Keystone check, for generating offline. |
 
 If you keep several `clouds.yaml` files, the SDK uses the first it finds (current dir, then `~/.config/openstack`, then `/etc/openstack`) rather than merging them, so `--clouds-file PATH` is how you point at a specific one. `--cloud NAME` selects an entry within the chosen file, and a wrong name is answered with the list of entries it did find.
 
-Output goes to stdout and diagnostics to stderr, so the pipe above carries only the template. **There is deliberately no `head.yaml` in the normal flow.** A file holding an application credential and a deploy key that no local program ever reads is a liability with nothing to offset it, and piping straight to the clipboard skips it entirely. `-o` exists for when you want one anyway, and writes it `0600`.
-
-If you omit `--deploy-key-file`, the rendered template keeps `CLUSTER_DEPLOY_KEY_B64=CHANGEME` for you to fill in by hand before launching (base64-encode the private key onto one line first).
+Output goes to stdout and diagnostics to stderr, so the pipe above carries only the template. **There is deliberately no `head.yaml` in the normal flow.** A file holding an application credential that no local program ever reads is a liability with nothing to offset it, and piping straight to the clipboard skips it entirely. `-o` exists for when you want one anyway, and writes it `0600`.
 
 To fill it in by hand instead, [head.yaml.example](src/openstack_orchestrator/head/head.yaml.example) is the same template with `CHANGEME` placeholders.
 
@@ -191,6 +179,7 @@ Installed on the head as `/usr/local/bin/cluster`. Every command reads its crede
 | `cluster status`        | **yes**    | Instances plus `sinfo`                                              |
 | `cluster down`          | **yes**    | Delete this cluster's compute nodes                                 |
 | `cluster self-update`   | **yes**    | Upgrade the orchestrator on this head                               |
+| `cluster rotate-credential` | **yes** | Verify and swap in a new application credential                 |
 | `cluster facts`         | no         | Print discovered facts as shell vars (used by `cluster-head-setup`) |
 
 `sudo` is needed by anything that reads `CLUSTER_NAME` from `cluster.env`, which is root-only because it holds the application credential, plus anything that writes system state. `flavors` and `volume list` only talk to the API, so they run as `ubuntu`.
@@ -379,15 +368,25 @@ sudo cluster self-update              # to the newest vX.Y.Z release tag
 sudo cluster self-update --version 1.0.0   # roll back to an exact tag
 ```
 
-Releases are git tags. With no `--version` it finds the highest `vX.Y.Z` tag with `git ls-remote` over the same authenticated remote it installs from, so no extra credential is needed, and installs that. A pre-release tag like `v2.0.0-rc1` is never chosen automatically, but you can install one with `--version 2.0.0-rc1`.
+Releases are git tags. With no `--version` it finds the highest `vX.Y.Z` tag with `git ls-remote`, no credential needed, and installs that. A pre-release tag like `v2.0.0-rc1` is never chosen automatically, but you can install one with `--version 2.0.0-rc1`.
 
 Only the head runs this package. Compute nodes get munge, slurmd and Apptainer and their supporting packages, so an upgrade needs no draining, touches no running job, and leaves the cluster alone. The next `cluster` you run is the new version.
 
-It updates `CLUSTER_PACKAGE` in `cluster.env` to the git spec at the tag it just installed. That pin is what a re-run of the bootstrap reads, so leaving it stale would mean a later repair quietly reinstalling the old version. `--keep-pin` opts out. The rewrite replaces that one line and preserves the rest of the file, and is done by renaming a temporary file over the original, because `cluster.env` holds the only copy of your application credential and deploy key.
+It updates `CLUSTER_PACKAGE` in `cluster.env` to the git spec at the tag it just installed. That pin is what a re-run of the bootstrap reads, so leaving it stale would mean a later repair quietly reinstalling the old version. `--keep-pin` opts out. The rewrite replaces that one line and preserves the rest of the file, and is done by renaming a temporary file over the original, because `cluster.env` holds the only copy of your application credential.
 
 Every install goes through `uv tool install --force` at the chosen tag rather than `uv tool upgrade`, which only ever moves forward and cannot discover a new git tag. That is what makes both updating and rolling back possible.
 
 If a release changes the head's system configuration, apply it with `sudo cluster-head-setup`, which is idempotent.
+
+### `cluster rotate-credential`
+
+Swaps in a new application credential after you've created a replacement in Horizon:
+
+```bash
+sudo cluster rotate-credential --cred-id <id> --cred-secret <secret>
+```
+
+It authenticates the new credential against Keystone and checks it carries a write role before writing anything, so a typo or an under-scoped credential is caught here rather than as a confusing failure on the next `cluster` command. It only updates `OS_APP_CRED_ID`/`OS_APP_CRED_SECRET` in `cluster.env`; run `sudo cluster-head-setup` afterward to push the new credential into `clouds.yaml`, the same as any other `cluster.env` change.
 
 ### `cluster facts`
 
@@ -429,7 +428,7 @@ For a worked example of a Nextflow pipeline built to run on a cluster like this,
 ### The head
 
 - **No `cluster` command after boot**: the bootstrap never finished. `cloud-init status --long`, then `sudo tail -50 /var/log/cloud-init-output.log`. Most likely it could not install `CLUSTER_PACKAGE`, or `cluster-head-setup` refused because a `CHANGEME` placeholder was still in place, which means the raw `.example` got pasted instead of a generated template.
-- **Boot fails installing `CLUSTER_PACKAGE` with a git or "Permission denied (publickey)" error**: the deploy key is missing, wrong, or not added to the repo, or the tenant cannot reach github.com. The bootstrap refuses up front if `CLUSTER_DEPLOY_KEY_B64` is still `CHANGEME`. Check the decoded key at `/etc/cluster/github_deploy_key` and that its public half is on the repo under _Settings → Deploy keys_, then re-run `sudo bash /usr/local/sbin/cluster-bootstrap.sh`. The same key is what `cluster self-update` uses later, so a revoked one shows up there too.
+- **Boot fails installing `CLUSTER_PACKAGE` with a git or network error**: the tenant cannot reach github.com over 443. Check egress from the head, then re-run `sudo bash /usr/local/sbin/cluster-bootstrap.sh`.
 - **`cluster` exists but every command fails with 403 / "could not connect"**: the credential is wrong or expired. Note the head boots **fine** with a `reader` credential, because setup only reads. You find out at the first `volume create` or `up`. It needs the `member` role.
 - **`cluster facts failed: could not determine this instance's image`**, or `cluster-head-setup` dies with `CLUSTER_HEAD_NAME: unbound variable` right after it: the head was booted from a **volume** rather than its flavor's own disk (Horizon's Source tab, **Create New Volume: Yes**), and that volume's own Cinder metadata does not record the image it came from either. A `vda` the same size as the flavor's disk does not rule this out: Horizon defaults a created volume's size to match the flavor unless you type a different number, so size alone never tells you which case you are in. Every compute node is built to match the head's image, so there has to be one to copy. Relaunch with **Create New Volume: No**.
 - **Re-running the head setup**: `sudo cluster-head-setup` is idempotent and is how you recover a head that came up wrong. It will not regenerate the munge key or SSH key if they exist, so it will not orphan running compute nodes.
