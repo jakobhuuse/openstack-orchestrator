@@ -6,7 +6,7 @@ Only `cluster volume` does any of this. What the other commands need from
 
 from pathlib import Path
 
-from openstack_orchestrator.utils.cloud import api_retry, existing_nodes, server_ip
+from openstack_orchestrator.utils.cloud import api_retry, existing_nodes, node_entries, server_ip
 from openstack_orchestrator.utils.console import info, run, warn
 from openstack_orchestrator.utils.errors import ClusterError
 from openstack_orchestrator.utils.remote import ssh
@@ -31,12 +31,7 @@ def blkid(dev, field):
 
 def compute_node_ips(conn, facts, cluster_name):
     """Fixed IPs of this cluster's compute nodes, for the /data export."""
-    out = []
-    for s in existing_nodes(conn, cluster_name):
-        ip = server_ip(s, facts["network"])
-        if ip:
-            out.append(ip)
-    return out
+    return [ip for _, ip in node_entries(conn, facts, cluster_name)]
 
 
 def check_nfsd_threads(threads):

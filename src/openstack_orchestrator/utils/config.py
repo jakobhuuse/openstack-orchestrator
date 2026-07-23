@@ -83,18 +83,29 @@ def rewrite_env_line(text, key, value):
     return "\n".join(out) + "\n"
 
 
-def set_env_value(key, value):
-    """Update one key in cluster.env, atomically."""
+def set_env_values(values):
+    """Update one or more keys in cluster.env in a single atomic write.
+
+    Multiple keys go through one read-modify-write, not one per key.
+    """
     try:
         text = ENV_FILE.read_text()
     except OSError as e:
         raise ClusterError(f"could not read {ENV_FILE}: {e}") from e
 
+    for key, value in values.items():
+        text = rewrite_env_line(text, key, value)
+
     tmp = ENV_FILE.with_suffix(".env.tmp")
     try:
-        tmp.write_text(rewrite_env_line(text, key, value))
+        tmp.write_text(text)
         tmp.chmod(0o600)
         os.replace(tmp, ENV_FILE)
     except OSError as e:
         tmp.unlink(missing_ok=True)
-        raise ClusterError(f"could not update {key} in {ENV_FILE}: {e}") from e
+        raise ClusterError(f"could not update {', '.join(values)} in {ENV_FILE}: {e}") from e
+
+
+def set_env_value(key, value):
+    """Update one key in cluster.env, atomically."""
+    set_env_values({key: value})

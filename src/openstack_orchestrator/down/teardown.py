@@ -1,6 +1,6 @@
 """Deleting this cluster's compute nodes."""
 
-from openstack_orchestrator.utils.cloud import existing_nodes, self_id
+from openstack_orchestrator.utils.cloud import api_retry, existing_nodes, self_id
 from openstack_orchestrator.utils.config import CGROUP_CONF, SLURM_CONF
 from openstack_orchestrator.utils.console import info
 from openstack_orchestrator.utils.slurm import stop_slurmctld, write_hosts_block
@@ -42,7 +42,7 @@ def forget_slurm_nodes(facts):
 def delete_nodes(conn, facts, nodes):
     for n in nodes:
         info(f"deleting {n.name}")
-        conn.compute.delete_server(n.id)
+        api_retry(conn.compute.delete_server, n.id)
     info("delete requested for all compute nodes")
 
     # Drop them from the export now rather than after waiting for the deletes to

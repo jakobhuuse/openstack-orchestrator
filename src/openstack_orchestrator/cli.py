@@ -5,6 +5,7 @@ import typer
 from keystoneauth1 import exceptions as keystone_exceptions
 from typer.core import TyperGroup
 
+from openstack_orchestrator.credential.cli import rotate_credential_command
 from openstack_orchestrator.down.cli import down_command
 from openstack_orchestrator.facts.cli import facts_command
 from openstack_orchestrator.flavors.cli import flavors_command
@@ -91,3 +92,4 @@ app.command("status")(status_command)
 app.command("flavors")(flavors_command)
 app.command("facts")(facts_command)
 app.command("self-update")(self_update_command)
+app.command("rotate-credential")(rotate_credential_command)

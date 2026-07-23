@@ -16,10 +16,10 @@ DETACH_SECONDS = 300
 
 def volume_rows(conn):
     """(name, size, status, attached-to) per volume, by name."""
-    vols = list(conn.block_storage.volumes())
+    vols = api_retry(lambda: list(conn.block_storage.volumes()))
     if not vols:
         return []
-    servers = {s.id: s.name for s in conn.compute.servers()}
+    servers = {s.id: s.name for s in api_retry(lambda: list(conn.compute.servers()))}
     rows = []
     for v in sorted(vols, key=lambda v: v.name or ""):
         where = (
@@ -35,17 +35,19 @@ def volume_rows(conn):
 
 
 def create_volume(conn, name, size):
-    if conn.block_storage.find_volume(name, ignore_missing=True):
+    if api_retry(conn.block_storage.find_volume, name, ignore_missing=True):
         raise ClusterError(
             f"a volume named {name!r} already exists. Pick another --name, or attach that one."
         )
     info(f"creating {size} GB volume {name}")
-    vol = conn.block_storage.create_volume(size=size, name=name)
-    conn.block_storage.wait_for_status(vol, status="available", failures=["error"], wait=600)
+    vol = api_retry(conn.block_storage.create_volume, size=size, name=name)
+    api_retry(
+        conn.block_storage.wait_for_status, vol, status="available", failures=["error"], wait=600
+    )
 
 
 def find_volume(conn, name):
-    vol = conn.block_storage.find_volume(name, ignore_missing=True)
+    vol = api_retry(conn.block_storage.find_volume, name, ignore_missing=True)
     if vol is None:
         raise ClusterError(f"no volume named {name!r}. `cluster volume list` shows what exists.")
     return vol
@@ -100,7 +102,7 @@ def _attach_and_await_device(conn, facts, vol, name):
     """
     before = block_devices()
     info(f"attaching {name} ({vol.size} GB) to {facts['name']}")
-    conn.compute.create_volume_attachment(facts["id"], volume_id=vol.id)
+    api_retry(conn.compute.create_volume_attachment, facts["id"], volume_id=vol.id)
 
     deadline = time.time() + DEVICE_APPEAR_SECONDS
     while time.time() < deadline:

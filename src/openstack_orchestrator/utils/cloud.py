@@ -23,7 +23,7 @@ from openstack_orchestrator.utils.userdata import compute_user_data
 def connect():
     try:
         return openstack.connect(cloud="openstack")
-    except Exception as e:  # noqa: BLE001 - surface any auth/config problem plainly
+    except Exception as e:
         raise ClusterError(f"could not connect to OpenStack: {e}") from e
 
 
@@ -46,20 +46,12 @@ def self_id():
     try:
         with urllib.request.urlopen(METADATA, timeout=10) as r:
             return json.load(r)["uuid"]
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         raise ClusterError(f"could not read instance metadata: {e}") from e
 
 
 def boot_volume_image_id(conn, server):
-    """The image a boot-from-volume instance was built from.
-
-    Nova leaves `server.image` empty for a volume-backed instance since it only
-    tracks the volume it boots from, not what that volume was made from. Horizon's
-    Source: Image + Create New Volume: Yes has Cinder create that volume from an
-    image, and Cinder remembers the source in the volume's `volume_image_metadata`
-    regardless of how big the volume ended up (a size matching the flavor's disk
-    is Horizon's own default, not a sign the instance booted any other way).
-    """
+    """The image a boot-from-volume instance was built from."""
     root_device = server.root_device_name
     if not root_device:
         return None
@@ -79,16 +71,19 @@ def discover(conn):
     Compute nodes are built to match the head, so image/network/security groups
     are never configured by hand and cannot drift apart.
     """
+    # Look up this instance in the API.
     server = conn.compute.get_server(self_id())
     if server is None:
         raise ClusterError(
-            "could not find this instance via the API. Check the credential's project."
+            "could not find this instance via the API. Check the project credentials."
         )
 
+    # Pick the network this instance is attached to.
     net_name = next(iter(server.addresses), None)
     if not net_name:
         raise ClusterError("this instance has no network attached")
 
+    # Find its fixed (non-floating) IP on that network.
     fixed_ip = None
     for addr in server.addresses[net_name]:
         if addr.get("OS-EXT-IPS:type") == "fixed":
@@ -97,22 +92,25 @@ def discover(conn):
     if not fixed_ip:
         raise ClusterError(f"no fixed IP found on network {net_name}")
 
+    # Resolve the network's subnet CIDRs.
     network = conn.network.find_network(net_name, ignore_missing=False)
     subnets = list(conn.network.subnets(network_id=network.id))
     if not subnets:
         raise ClusterError(f"network {net_name} has no subnet")
     cidrs = [s.cidr for s in subnets]
 
+    # Collect the security group names.
     groups = [n for n in (attr(g, "name") for g in (server.security_groups or [])) if n]
     if not groups:
-        raise ClusterError("this instance has no security group; compute nodes could not reach it")
+        raise ClusterError("this instance has no security group. Compute nodes could not reach it")
 
+    # Determine the source image, falling back to the boot volume's metadata.
     image_id = attr(server.image, "id") or boot_volume_image_id(conn, server)
     if not image_id:
         raise ClusterError(
             "could not determine this instance's image.",
-            "This instance was booted from a volume whose own metadata does not "
-            "record a source image either.",
+            "It has no image of its own, and no source image could be traced "
+            "from its boot volume either.",
             "Relaunch with Source: Image and Create New Volume: No, or attach a "
             "volume Cinder created from an image.",
         )
@@ -132,7 +130,7 @@ def discover(conn):
 def bootstrap():
     """require root, connect, and read this instance's own facts and env.
 
-    The sequence nearly every command needs, in the order it has to happen:
+    The sequence nearly every command needs, in the order it has to happen.
     root first, since CLUSTER_NAME and the credential live in the root-only
     cluster.env, then the API connection, then this instance's own facts.
     """
@@ -148,40 +146,28 @@ def api_retry(fn, *a, tries=5, delay=10, **kw):
 
     This cloud's Nova has been seen returning 500 mid-poll with
     oslo_db.exception.DBConnectionError, which is the control plane having a bad
-    moment, not anything wrong with the request. Building a cluster makes API
-    calls for ~15 minutes, so meeting one is likely, and a traceback there
-    strands the instances it already created.
+    moment, not anything wrong with the request.
 
     A connection dropping mid-call (a proxy hiccup, "Connection aborted") is
-    the same kind of transient failure, just one level below HTTP: keystoneauth1
-    itself calls this class RetriableConnectionFailure. Left uncaught here, it
-    used to propagate all the way to the top-level handler, which mislabeled it
-    as an authentication problem, since it is also (like a real auth failure) a
-    keystoneauth1 ClientException.
+    the same kind of transient failure.
     """
-    last = None
     for attempt in range(tries):
         try:
             return fn(*a, **kw)
-        except Exception as e:  # noqa: BLE001 - re-raised below unless transient
-            last = e
-            if isinstance(e, openstack.exceptions.HttpException):
-                # 5xx is the control plane failing. 4xx is us: a bad request, a
-                # missing resource, a credential without the role. Retrying that
-                # just delays the real error by 40 seconds.
-                transient = e.status_code is None or e.status_code >= 500
-            elif isinstance(e, openstack.exceptions.SDKException):
-                transient = True  # connection/timeout failures below HTTP
-            elif isinstance(e, keystone_exceptions.RetriableConnectionFailure):
-                transient = True  # a dropped connection, not a rejected credential
-            else:
-                raise  # not an API problem at all, do not mask it
-            if not transient:
+        except openstack.exceptions.HttpException as e:
+            # 5xx is the control plane failing.
+            if e.status_code is not None and e.status_code < 500:
                 raise
-            if attempt < tries - 1:
-                warn(f"API call failed ({type(e).__name__}), retrying in {delay}s")
-                time.sleep(delay)
-    raise last
+            last = e
+        except (
+            openstack.exceptions.SDKException,
+            keystone_exceptions.RetriableConnectionFailure,
+        ) as e:
+            last = e  # connection/timeout failure below HTTP, or a dropped connection
+        if attempt == tries - 1:
+            raise last
+        warn(f"API call failed ({type(last).__name__}), retrying in {delay}s")
+        time.sleep(delay)
 
 
 def wait_gone(conn, srv, timeout=300):
@@ -209,7 +195,7 @@ def wait_active(conn, srv, timeout=900):
 
 
 def node_index(name):
-    m = re.search(r"-(\d+)$", name)
+    m = re.search(r"-(\d+)$", name)  # trailing -N suffix, e.g. cluster-compute-3
     return int(m.group(1)) if m else 0
 
 
@@ -240,9 +226,7 @@ def node_entries(conn, facts, cluster_name):
     this on every `up`, `down` and `rebuild`, so a node missing its fixed IP
     (stuck in ERROR, mid-rebuild, a transient API hiccup) is excluded rather
     than aborting whatever the caller was actually trying to do to other nodes.
-    It is picked back up automatically once it has an IP again. This matches
-    `compute_node_ips` in volume/data.py, which tolerates the same situation for
-    the same reason.
+    It is picked back up automatically once it has an IP again.
     """
     entries = []
     for s in existing_nodes(conn, cluster_name):

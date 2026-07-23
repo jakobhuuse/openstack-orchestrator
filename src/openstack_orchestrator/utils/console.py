@@ -44,7 +44,7 @@ def warn(*lines):
 
 
 def error(*lines):
-    """Something went wrong that did."""
+    """Something went wrong."""
     emit(lines, fg=typer.colors.RED, err=True)
 
 
@@ -59,8 +59,8 @@ def cluster_error(action):
     """Catch a ClusterError raised inside the block, print it, and exit 1.
 
     Every command wraps its business logic in this, so the failure mode is
-    identical everywhere: one line naming what was being attempted, followed by
-    the error's own explanation. Only ClusterError is caught here; it is what
+    identical everywhere. One line naming what was being attempted, followed by
+    the error's own explanation. Only ClusterError is caught here. It is what
     logic modules raise deliberately, and anything else is a real bug that
     should keep its traceback.
     """
@@ -74,12 +74,7 @@ def cluster_error(action):
 def confirm(label, value):
     """Ask the operator to type `value` back, or exit if it does not match.
 
-    Guards a destructive command: the prompt names what has to be typed and
-    the value it must equal, so a mismatch (including an empty answer) aborts
-    rather than assuming consent. `default=""` is what lets a bare Enter through
-    as a (failing) empty string instead of click re-prompting forever;
-    `show_default=False` is what stops click then printing that default as a
-    trailing empty `[]` on the prompt.
+    Guards a destructive command.
     """
     typed = typer.prompt(f"Type the {label} ({value}) to confirm", default="", show_default=False)
     if typed.strip() != value:
