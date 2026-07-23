@@ -6,7 +6,7 @@
 
 Stand up and manage a self-managed SLURM cluster on a private OpenStack tenant with **instance/volume-only** access (no Magnum, Heat or Manila), sharing one **Cinder volume** over NFS.
 
-You create **one head node** in the Horizon dashboard. It builds everything else itself through the OpenStack API: the data volume, the compute nodes, the SLURM config and the NFS export.
+Built for tenants where the OpenStack API is not reachable from outside, only the Horizon dashboard is. You need to create **one head node** by hand in Horizon. Once it is up, it sits on the tenant's internal network, where the API is reachable, and it builds everything else itself through that API from there. Every `cluster` command runs on the head over SSH, never from your own machine, so nothing needs direct API access but the head itself.
 
 The result is one **head** node (slurmctld, NFS server exporting the volume, and wherever you drive your workload from) and N **compute** nodes (slurmd, Apptainer), all sharing `/data` over NFS. It is built for container-based batch workloads, and the shared directories it creates are laid out for a Nextflow driver running on the head, but nothing in the tool is specific to any one pipeline.
 
