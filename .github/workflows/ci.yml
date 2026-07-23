@@ -22,4 +22,11 @@ jobs:
         run: uv run ruff check .
 
       - name: Test
-        run: uv run pytest --cov=openstack_orchestrator --cov-report=term
+        run: uv run pytest --cov=openstack_orchestrator --cov-report=xml --cov-report=term
+
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@v7
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          slug: jakobhuuse/openstack-orchestrator
+          files: ./coverage.xml

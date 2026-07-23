@@ -1,5 +1,9 @@
 # openstack-orchestrator
 
+[![CI](https://github.com/jakobhuuse/openstack-orchestrator/actions/workflows/ci.yml/badge.svg)](https://github.com/jakobhuuse/openstack-orchestrator/actions/workflows/ci.yml)
+[![codecov](https://codecov.io/gh/jakobhuuse/openstack-orchestrator/graph/badge.svg)](https://codecov.io/gh/jakobhuuse/openstack-orchestrator)
+[![Python](https://img.shields.io/badge/python-3.13%2B-3776ab.svg)](https://www.python.org/downloads/)
+
 Stand up and manage a self-managed SLURM cluster on a private OpenStack tenant with **instance/volume-only** access (no Magnum, Heat or Manila), sharing one **Cinder volume** over NFS.
 
 You create **one head node** in the Horizon dashboard. It builds everything else itself through the OpenStack API: the data volume, the compute nodes, the SLURM config and the NFS export.
@@ -29,6 +33,16 @@ uv sync
 uv run cluster --help
 ```
 
+## Testing
+
+The suite runs under pytest (see [tests/](tests/)). It needs only the dev dependencies, no cluster.
+
+```bash
+uv sync                 # install dev deps (pytest, pytest-cov, ruff)
+uv run pytest           # run the tests
+uv run pytest --cov     # run with a coverage report
+```
+
 ## Repository layout
 
 Everything lives under `src/openstack_orchestrator/`. Each subcommand is its own package holding a `cli.py` and the module that does the work, composed by the top-level `cli.py`. A `cli.py` only declares arguments, prompts, and renders results, so the logic beside it stays callable and testable on its own.
@@ -48,8 +62,9 @@ Everything lives under `src/openstack_orchestrator/`. Each subcommand is its own
 | `utils/storage.py`                    | The `/data` filesystem, mount and NFS export.                    |
 | `utils/remote.py`                     | SSH to compute nodes, and the keys that make it work.            |
 | `utils/userdata.py`                   | The cloud-config a compute node boots from.                      |
-| `utils/config.py`                     | Paths and reading and writing `cluster.env`.                     |
-| `utils/console.py`, `utils/errors.py` | Progress output; the one exception the CLI layer renders.        |
+| `config.py`                           | Paths and reading and writing `cluster.env`.                     |
+| `utils/console.py`                    | Progress output, and the subprocess helper.                      |
+| `errors.py`                           | The one exception the CLI layer renders.                         |
 
 Failures are raised as `ClusterError` rather than exiting, so how an error looks stays the command layer's decision.
 
