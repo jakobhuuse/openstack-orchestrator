@@ -23,7 +23,7 @@ The result is one **head** node (slurmctld, NFS server exporting the volume, and
 There is no package index. The `cluster` command is installed on the head straight from this GitHub repo, by release tag, over HTTPS, by the launch template, so you normally never run this by hand. The equivalent is:
 
 ```bash
-uv tool install "git+https://github.com/jakobhuuse/openstack-orchestrator.git@v1.0.0"
+uv tool install "git+https://github.com/jakobhuuse/openstack-orchestrator.git@v0.0.5"
 ```
 
 For development, clone the repo and work from the checkout:
@@ -56,9 +56,10 @@ Everything lives under `src/openstack_orchestrator/`. Each subcommand is its own
 | `volume/manage.py`                    | Creating, attaching and detaching the `/data` volume.            |
 | `status/report.py`, `flavors/listing.py` | Gathering what those commands display.                        |
 | `self_update/updater.py`              | Upgrading the orchestrator on the head.                          |
+| `credential/rotate.py`                | Verifying and swapping in a new application credential.          |
 | `head/`                               | Everything about the head itself, before and during its life.    |
 | `utils/cloud.py`                      | Everything that talks to the OpenStack API.                      |
-| `utils/slurm.py`                      | `slurm.conf`, `/etc/hosts`, `scontrol`, the memory arithmetic.   |
+| `utils/slurm.py`                      | `slurm.conf`, `/etc/hosts`, `scontrol`, `squeue`.                |
 | `utils/storage.py`                    | The `/data` filesystem, mount and NFS export.                    |
 | `utils/remote.py`                     | SSH to compute nodes, and the keys that make it work.            |
 | `utils/userdata.py`                   | The cloud-config a compute node boots from.                      |
@@ -93,7 +94,7 @@ Four steps take you from a bare OpenStack tenant to a running cluster (a securit
 
 ## `cluster` command reference
 
-Installed on the head as `/usr/local/bin/cluster`. Every command reads its credential from `/etc/cluster/cluster.env`, written from the launch template at launch. Full reference, one section per command, in [docs/commands.md](docs/commands.md).
+Installed on the head as `/usr/local/bin/cluster`. Every command reads its credential from `/etc/cluster/cluster.env`, written from the launch template at launch. For full reference, with one section per command, check out [docs/commands.md](docs/commands.md).
 
 | Command                 | Needs sudo | What it does                                                        |
 | ----------------------- | ---------- | ------------------------------------------------------------------- |
@@ -169,7 +170,7 @@ For a worked example of a Nextflow pipeline built to run on a cluster like this,
 
 ## Known Issues
 
-- **Some nodes has been observed to stay `down*` in `sinfo` permanently.** The trailing `*` means slurmctld cannot reach the node at all, not a config mismatch like the `Low RealMemory` case above. This has been observed to be a networking problem on the OpenStack side, not SLURM or munge, and `cluster rebuild <node>` does not fix it since the replacement instance comes up with the same problem. There is nothing to do from the orchestrator or SLURM side. Raise it with whoever manages the OpenStack deployment.
+- **Some nodes have been observed to stay `down*` in `sinfo` permanently.** The trailing `*` means slurmctld cannot reach the node at all, not a config mismatch like the `Low RealMemory` case above. This has been observed to be a networking problem on the OpenStack side, not SLURM or munge, and `cluster rebuild <node>` does not fix it since the replacement instance comes up with the same problem. There is nothing to do from the orchestrator or SLURM side. Raise it with whoever manages the OpenStack deployment.
 
 ## License
 
