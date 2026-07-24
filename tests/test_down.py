@@ -1,7 +1,10 @@
 """`cluster down` has to undo everything `cluster up` wrote, not just the instances."""
 
 import pytest
+from typer.testing import CliRunner
 
+from openstack_orchestrator.cli import app
+from openstack_orchestrator.down import cli as down_cli
 from openstack_orchestrator.down import teardown
 
 FACTS = {"name": "cp-head", "ip": "10.0.0.53"}
@@ -92,3 +95,51 @@ def test_export_is_cleared_when_data_is_mounted(slurm_files, recorder, monkeypat
     monkeypatch.setattr(teardown, "write_exports", exported.append)
     teardown.delete_nodes(FakeConn(), FACTS, [FakeServer("cp-compute-1")])
     assert exported == [[]]
+
+
+runner = CliRunner()
+
+
+def test_down_cli_confirms_before_deleting(monkeypatch):
+    """The wiring in down/cli.py, not teardown.py: does `cluster down` actually
+    ask before it deletes, and only call delete_nodes once it is answered."""
+    deleted = []
+    monkeypatch.setattr(down_cli, "bootstrap", lambda: ("conn", FACTS, {"CLUSTER_NAME": "cp"}))
+    monkeypatch.setattr(down_cli, "deletable_nodes", lambda conn, cn: [FakeServer("cp-compute-1")])
+    monkeypatch.setattr(down_cli, "delete_nodes", lambda conn, facts, nodes: deleted.append(nodes))
+    monkeypatch.setattr(down_cli, "show_sinfo", lambda: None)
+
+    result = runner.invoke(app, ["down"], input="not-cp\n")
+    assert result.exit_code == 1
+    assert not deleted
+
+    result = runner.invoke(app, ["down"], input="cp\n")
+    assert result.exit_code == 0, result.output
+    assert len(deleted) == 1 and deleted[0][0].name == "cp-compute-1"
+
+
+def test_down_cli_yes_skips_the_prompt(monkeypatch):
+    deleted = []
+    monkeypatch.setattr(down_cli, "bootstrap", lambda: ("conn", FACTS, {"CLUSTER_NAME": "cp"}))
+    monkeypatch.setattr(down_cli, "deletable_nodes", lambda conn, cn: [FakeServer("cp-compute-1")])
+    monkeypatch.setattr(down_cli, "delete_nodes", lambda conn, facts, nodes: deleted.append(nodes))
+    monkeypatch.setattr(down_cli, "show_sinfo", lambda: None)
+
+    result = runner.invoke(app, ["down", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert len(deleted) == 1
+
+
+def test_down_cli_with_no_nodes_does_not_call_delete(monkeypatch):
+    deleted = []
+    monkeypatch.setattr(down_cli, "bootstrap", lambda: ("conn", FACTS, {"CLUSTER_NAME": "cp"}))
+    monkeypatch.setattr(down_cli, "deletable_nodes", lambda conn, cn: [])
+    monkeypatch.setattr(down_cli, "delete_nodes", lambda *a: deleted.append(a))
+    monkeypatch.setattr(down_cli, "show_sinfo", lambda: None)
+
+    result = runner.invoke(app, ["down", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert "no compute nodes tagged" in result.output
+    assert not deleted

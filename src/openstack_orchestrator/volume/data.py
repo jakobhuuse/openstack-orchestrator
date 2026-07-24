@@ -61,8 +61,7 @@ def configure_nfsd_threads(threads):
     """
     Path("/etc/nfs.conf.d").mkdir(parents=True, exist_ok=True)
     Path("/etc/nfs.conf.d/threads.conf").write_text(
-        "# Written by `cluster volume attach`. Do not edit.\n"
-        f"[nfsd]\nthreads={threads}\n"
+        f"# Written by `cluster volume attach`. Do not edit.\n[nfsd]\nthreads={threads}\n"
     )
     run(["systemctl", "enable", "--now", "nfs-kernel-server"])
     check_nfsd_threads(threads)

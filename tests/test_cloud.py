@@ -1,6 +1,7 @@
 import keystoneauth1.exceptions as keystone_exceptions
 import pytest
 
+from openstack_orchestrator.errors import ClusterError
 from openstack_orchestrator.utils import cloud
 
 
@@ -157,3 +158,226 @@ def test_node_entries_all_present_when_every_node_has_an_ip(monkeypatch):
     entries = cloud.node_entries(conn, {"network": "net"}, "slurm")
 
     assert entries == [("slurm-compute-1", "10.0.0.5"), ("slurm-compute-2", "10.0.0.6")]
+
+
+def test_attr_reads_an_object_attribute():
+    assert cloud.attr(FakeFlavorAttr(name="m1.large"), "name") == "m1.large"
+
+
+def test_attr_reads_a_dict_key():
+    assert cloud.attr({"name": "m1.large"}, "name") == "m1.large"
+
+
+def test_attr_returns_the_default_for_none():
+    assert cloud.attr(None, "name", "fallback") == "fallback"
+
+
+def test_attr_returns_the_default_when_missing():
+    assert cloud.attr({}, "name", "fallback") == "fallback"
+    assert cloud.attr(FakeFlavorAttr(), "missing", "fallback") == "fallback"
+
+
+class FakeFlavorAttr:
+    def __init__(self, **kw):
+        for k, v in kw.items():
+            setattr(self, k, v)
+
+
+def test_connect_wraps_a_connection_failure_in_a_cluster_error(monkeypatch):
+    def boom(cloud_name):
+        raise RuntimeError("no clouds.yaml found")
+
+    monkeypatch.setattr(cloud.openstack, "connect", boom)
+
+    with pytest.raises(ClusterError) as excinfo:
+        cloud.connect()
+    assert "could not connect to OpenStack" in str(excinfo.value)
+
+
+def test_connect_returns_whatever_the_sdk_gives_back(monkeypatch):
+    monkeypatch.setattr(cloud.openstack, "connect", lambda cloud: "a-real-connection")
+    assert cloud.connect() == "a-real-connection"
+
+
+def test_self_id_reads_the_uuid_from_the_metadata_service(monkeypatch):
+    import io
+
+    class FakeResponse(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(
+        cloud.urllib.request,
+        "urlopen",
+        lambda url, timeout=10: FakeResponse(b'{"uuid": "e21b48ef-0000"}'),
+    )
+
+    assert cloud.self_id() == "e21b48ef-0000"
+
+
+def test_self_id_wraps_a_failure_in_a_cluster_error(monkeypatch):
+    def boom(url, timeout=10):
+        raise TimeoutError("metadata service unreachable")
+
+    monkeypatch.setattr(cloud.urllib.request, "urlopen", boom)
+
+    with pytest.raises(ClusterError) as excinfo:
+        cloud.self_id()
+    assert "could not read instance metadata" in str(excinfo.value)
+
+
+class DiscoverServer:
+    def __init__(self, id, name, addresses, security_groups, image):
+        self.id = id
+        self.name = name
+        self.addresses = addresses
+        self.security_groups = security_groups
+        self.image = image
+
+
+class DiscoverNetwork:
+    def __init__(self, id):
+        self.id = id
+
+
+class DiscoverSubnet:
+    def __init__(self, cidr):
+        self.cidr = cidr
+
+
+class DiscoverCompute:
+    def __init__(self, server):
+        self._server = server
+
+    def get_server(self, server_id):
+        return self._server
+
+
+class DiscoverNetworkAPI:
+    def __init__(self, network, subnets):
+        self._network = network
+        self._subnets = subnets
+
+    def find_network(self, name, ignore_missing=False):
+        return self._network
+
+    def subnets(self, network_id):
+        return self._subnets
+
+
+class DiscoverConn:
+    def __init__(self, server, network, subnets):
+        self.compute = DiscoverCompute(server)
+        self.network = DiscoverNetworkAPI(network, subnets)
+
+
+FIXED_ADDR = {"OS-EXT-IPS:type": "fixed", "addr": "10.0.0.53"}
+
+
+def _discover_server(**overrides):
+    defaults = dict(
+        id="head-1",
+        name="cp-head",
+        addresses={"cp-net": [FIXED_ADDR]},
+        security_groups=[{"name": "slurm-cluster"}],
+        image={"id": "img-123"},
+    )
+    defaults.update(overrides)
+    return DiscoverServer(**defaults)
+
+
+_DEFAULT_SUBNETS = [DiscoverSubnet("10.0.0.0/24")]
+
+
+def _discover_conn(server, monkeypatch, subnets=_DEFAULT_SUBNETS):
+    monkeypatch.setattr(cloud, "self_id", lambda: "head-1")
+    network = DiscoverNetwork(id="net-1")
+    return DiscoverConn(server, network, subnets)
+
+
+def test_discover_returns_everything_about_the_head(monkeypatch):
+    server = _discover_server()
+    conn = _discover_conn(server, monkeypatch)
+
+    facts = cloud.discover(conn)
+
+    assert facts == {
+        "id": "head-1",
+        "name": "cp-head",
+        "ip": "10.0.0.53",
+        "network": "cp-net",
+        "network_id": "net-1",
+        "cidrs": ["10.0.0.0/24"],
+        "security_groups": ["slurm-cluster"],
+        "image_id": "img-123",
+    }
+
+
+def test_discover_falls_back_to_the_boot_volumes_image(monkeypatch):
+    server = _discover_server(image=None)
+    conn = _discover_conn(server, monkeypatch)
+    monkeypatch.setattr(cloud, "boot_volume_image_id", lambda conn, srv: "img-from-volume")
+
+    facts = cloud.discover(conn)
+
+    assert facts["image_id"] == "img-from-volume"
+
+
+def test_discover_raises_when_the_instance_is_not_found(monkeypatch):
+    monkeypatch.setattr(cloud, "self_id", lambda: "head-1")
+    conn = DiscoverConn(None, DiscoverNetwork("net-1"), [])
+
+    with pytest.raises(ClusterError) as excinfo:
+        cloud.discover(conn)
+    assert "could not find this instance" in str(excinfo.value)
+
+
+def test_discover_raises_with_no_network_attached(monkeypatch):
+    server = _discover_server(addresses={})
+    conn = _discover_conn(server, monkeypatch)
+
+    with pytest.raises(ClusterError) as excinfo:
+        cloud.discover(conn)
+    assert "no network attached" in str(excinfo.value)
+
+
+def test_discover_raises_with_no_fixed_ip(monkeypatch):
+    server = _discover_server(
+        addresses={"cp-net": [{"OS-EXT-IPS:type": "floating", "addr": "1.2.3.4"}]}
+    )
+    conn = _discover_conn(server, monkeypatch)
+
+    with pytest.raises(ClusterError) as excinfo:
+        cloud.discover(conn)
+    assert "no fixed IP" in str(excinfo.value)
+
+
+def test_discover_raises_when_the_network_has_no_subnet(monkeypatch):
+    server = _discover_server()
+    conn = _discover_conn(server, monkeypatch, subnets=[])
+
+    with pytest.raises(ClusterError) as excinfo:
+        cloud.discover(conn)
+    assert "no subnet" in str(excinfo.value)
+
+
+def test_discover_raises_with_no_security_group(monkeypatch):
+    server = _discover_server(security_groups=[])
+    conn = _discover_conn(server, monkeypatch)
+
+    with pytest.raises(ClusterError) as excinfo:
+        cloud.discover(conn)
+    assert "no security group" in str(excinfo.value)
+
+
+def test_discover_raises_when_no_image_can_be_traced(monkeypatch):
+    server = _discover_server(image=None)
+    conn = _discover_conn(server, monkeypatch)
+    monkeypatch.setattr(cloud, "boot_volume_image_id", lambda conn, srv: None)
+
+    with pytest.raises(ClusterError) as excinfo:
+        cloud.discover(conn)
+    assert "could not determine this instance's image" in str(excinfo.value)

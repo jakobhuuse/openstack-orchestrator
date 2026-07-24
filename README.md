@@ -472,6 +472,10 @@ For a worked example of a Nextflow pipeline built to run on a cluster like this,
 
 - **`apptainer` not found after boot**: it is installed best-effort, and the PPA may lag a fresh Ubuntu release. Install the `.deb` from <https://github.com/apptainer/apptainer/releases>.
 
+## Known Issues
+
+- **Some nodes has been observed to stay `down*` in `sinfo` permanently.** The trailing `*` means slurmctld cannot reach the node at all, not a config mismatch like the `Low RealMemory` case above. This has been observed to be a networking problem on the OpenStack side, not SLURM or munge, and `cluster rebuild <node>` does not fix it since the replacement instance comes up with the same problem. There is nothing to do from the orchestrator or SLURM side. Raise it with whoever manages the OpenStack deployment.
+
 ## License
 
 Licensed under the [BSD 3-Clause License](LICENSE). Copyright (c) 2026 Jakob Huuse, SINTEF Industri.

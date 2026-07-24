@@ -1,4 +1,8 @@
+from typer.testing import CliRunner
+
 from openstack_orchestrator import config
+from openstack_orchestrator.cli import app
+from openstack_orchestrator.self_update import cli as self_update_cli
 from openstack_orchestrator.self_update import updater as up
 
 CLUSTER_ENV = """\
@@ -177,3 +181,33 @@ def test_self_update_cycle_moves_the_pinned_tag(tmp_path, monkeypatch):
 
     assert before == "v0.0.1"
     assert up.pinned_tag() == "v0.0.2"
+
+
+runner = CliRunner()
+
+
+def test_self_update_cli_records_the_new_pin_by_default(monkeypatch):
+    calls = {}
+    monkeypatch.setattr(self_update_cli, "require_root", lambda: None)
+    monkeypatch.setattr(self_update_cli, "pinned_tag", lambda: "v1.0.0")
+    monkeypatch.setattr(self_update_cli, "upgrade", lambda version: ("v1.2.0", ""))
+    monkeypatch.setattr(self_update_cli, "record_pin", lambda tag: calls.update(tag=tag))
+
+    result = runner.invoke(app, ["self-update"])
+
+    assert result.exit_code == 0, result.output
+    assert calls == {"tag": "v1.2.0"}
+    assert "v1.0.0 -> v1.2.0" in result.output
+
+
+def test_self_update_cli_keep_pin_skips_record_pin(monkeypatch):
+    monkeypatch.setattr(self_update_cli, "require_root", lambda: None)
+    monkeypatch.setattr(self_update_cli, "pinned_tag", lambda: "v1.0.0")
+    monkeypatch.setattr(self_update_cli, "upgrade", lambda version: ("v1.2.0", ""))
+    monkeypatch.setattr(
+        self_update_cli, "record_pin", lambda tag: (_ for _ in ()).throw(AssertionError("called"))
+    )
+
+    result = runner.invoke(app, ["self-update", "--keep-pin"])
+
+    assert result.exit_code == 0, result.output

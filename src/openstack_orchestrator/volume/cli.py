@@ -71,7 +71,7 @@ def volume_attach(
             "--nfsd-threads",
             min=1,
             help="size of the nfsd thread pool serving /data. There should "
-            "generally be one thread per compute node"
+            "generally be one thread per compute node",
         ),
     ] = DEFAULT_NFSD_THREADS,
 ) -> None:
